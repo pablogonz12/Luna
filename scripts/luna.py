@@ -5879,14 +5879,18 @@ def bootstrap_steam(options, say, dry):
     if keep:
         say('Steam client: kept as is (--keep-steam-client); not pinned')
         return EXIT_OK
-    if steam_client_kind() == 'steamrt64' and not getattr(options, 'lock_steam_client', False):
+    if (not steam_build and not getattr(options, 'lock_steam_client', False)
+            and steam_client_kind() == 'steamrt64'):
         say('64-bit steamrt64 client kept (Luna does not pin it yet)')
         return EXIT_OK
     if (steam_home() / 'steam.sh').is_file():
         say('Steam directory exists (%s)' % steam_home())
     elif dry:
         say('would run `steam -exitsteam` once to create %s (timeout 30 min)' % steam_home())
-        say('would then pin and hard-lock the ubuntu12 client %s' % KNOWN_GOOD_UBUNTU12_BUILD)
+        if not steam_build and not getattr(options, 'lock_steam_client', False):
+            say('would keep steamrt64 if selected after first launch; otherwise pin and hard-lock ubuntu12')
+        else:
+            say('would then pin and hard-lock the ubuntu12 client %s' % KNOWN_GOOD_UBUNTU12_BUILD)
         return EXIT_OK
     elif not shutil.which('steam'):
         return bootstrap_stop(options, 'Steam', (
@@ -5903,6 +5907,10 @@ def bootstrap_steam(options, say, dry):
         if not (steam_home() / 'steam.sh').is_file():
             return bootstrap_stop(options, 'Steam', (
                 '%s is still missing; launch Steam once, then resume' % steam_home()))
+    if (not steam_build and not getattr(options, 'lock_steam_client', False)
+            and steam_client_kind() == 'steamrt64'):
+        say('64-bit steamrt64 client kept (Luna does not pin it yet)')
+        return EXIT_OK
     if steam_build:
         if steam_build != STEAM_COMPAT_BUILD:
             return bootstrap_stop(options, 'Steam', '--steam-build supports only the verified '
@@ -8284,6 +8292,7 @@ def _cmd_install(options, target):
                   or (target == 'luna' and getattr(options, 'lock_steam_client', False)))
     if (steam_step and not getattr(options, 'keep_steam_client', False)
             and not getattr(options, 'lock_steam_client', False)
+            and not getattr(options, 'steam_build', '')
             and steam_client_kind() == 'steamrt64'):
         print('steam     : 64-bit steamrt64 client kept (Luna does not pin it yet)')
         steam_step = False

@@ -1189,6 +1189,45 @@ class SteamClientArchTestCase(unittest.TestCase):
                 self.assertEqual(luna.bootstrap_steam(argparse.Namespace(), messages.append, dry), 0)
                 self.assertIn('64-bit steamrt64 client kept (Luna does not pin it yet)', messages)
 
+    def test_explicit_build_is_not_silently_skipped_on_steamrt64(self):
+        self.this_machine()
+        self.write('steam.sh', b'#!/bin/sh\n')
+        options = argparse.Namespace(only=[], force=True, dry_run=False, keep_steam_client=False,
+                                     steam_build='invalid')
+        with mock.patch.object(luna, 'active_host', return_value='lumen'), \
+                mock.patch.object(luna, 'refuse_reasons', return_value=[]), \
+                mock.patch.object(luna, 'patcher', return_value=mock.Mock(returncode=0, stdout='', stderr='')), \
+                mock.patch.object(luna, 'plan', return_value=[]), \
+                mock.patch.object(luna, 'selected_addons', return_value=['luna']), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(luna.cmd_install(options), luna.EXIT_REFUSED)
+            self.assertEqual(luna.bootstrap_steam(options, lambda text: None, False), luna.EXIT_REFUSED)
+            options.steam_build = luna.STEAM_COMPAT_BUILD
+            options.dry_run = True
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(luna.cmd_install(options), 0)
+            self.assertIn('would install/verify build', out.getvalue())
+            messages = []
+            self.assertEqual(luna.bootstrap_steam(options, messages.append, True), 0)
+            self.assertTrue(any('would install/verify build' in m for m in messages))
+
+    def test_bootstrap_rechecks_client_after_first_steam_launch(self):
+        def first_launch(*args, **kwargs):
+            self.write('steam.sh', b'#!/bin/sh\n')
+            self.write('steamrt64/steam', ELF64)
+            self.manifest('steamrt64', '1794536281')
+            return mock.Mock(returncode=0)
+
+        messages = []
+        with mock.patch.object(luna.shutil, 'which', return_value='/usr/bin/steam'), \
+                mock.patch.object(luna.subprocess, 'run', side_effect=first_launch), \
+                mock.patch.object(luna, '_lock_steam_client', side_effect=AssertionError('lock called')), \
+                mock.patch.object(luna, '_rollback_steam_client', side_effect=AssertionError('rollback called')):
+            self.assertEqual(luna.bootstrap_steam(argparse.Namespace(), messages.append, False), 0)
+        self.assertIn('64-bit steamrt64 client kept (Luna does not pin it yet)', messages)
+        self.assertTrue((self.root / 'package/steam_client_steamrt64.manifest').is_file())
+
     def test_a_64_bit_install_reports_the_steamrt64_build_not_the_stale_ubuntu12_one(self):
         self.this_machine()
         self.assertEqual(luna.steam_client_kind(), 'steamrt64')
