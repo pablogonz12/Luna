@@ -4531,6 +4531,8 @@ def _rollback_steam_client(sdir, say):
 
 def _lock_steam_client(force, confirm):
     """`luna steam lock`: roll back to the ubuntu12 client and hard-lock updates."""
+    if slssteam_elf_class() == 2:
+        return EXIT_REFUSED, 'REFUSING: install a 32-bit slsteam-moon first before locking Steam'
     sdir = _find_steam_dir()
     if sdir is None:
         return 1, 'no Steam installation with a package/ directory found'
@@ -5871,8 +5873,14 @@ def bootstrap_steam(options, say, dry):
     """Step 1: pin and hard-lock the Steam client. Never moves it to Valve's latest."""
     keep = getattr(options, 'keep_steam_client', False)
     steam_build = getattr(options, 'steam_build', '') or ''
+    if getattr(options, 'lock_steam_client', False) and slssteam_elf_class() == 2:
+        say('REFUSING: install a 32-bit slsteam-moon first before locking Steam')
+        return EXIT_REFUSED
     if keep:
         say('Steam client: kept as is (--keep-steam-client); not pinned')
+        return EXIT_OK
+    if steam_client_kind() == 'steamrt64' and not getattr(options, 'lock_steam_client', False):
+        say('64-bit steamrt64 client kept (Luna does not pin it yet)')
         return EXIT_OK
     if (steam_home() / 'steam.sh').is_file():
         say('Steam directory exists (%s)' % steam_home())
@@ -6049,6 +6057,9 @@ def bootstrap_luna(options, say, dry):
 def cmd_bootstrap(options):
     """Fresh-PC setup: packages, optional Steam pin/Lumen base, then Luna."""
     global _TARGET_HOST, _BOOTSTRAP_LUNA_BEFORE
+    if getattr(options, 'lock_steam_client', False) and slssteam_elf_class() == 2:
+        print('REFUSING: install a 32-bit slsteam-moon first before locking Steam', file=sys.stderr)
+        return EXIT_REFUSED
     dry = getattr(options, 'dry_run', False)
     lumen = bool(getattr(options, 'lumen', False)) or active_host() == 'lumen'
     pin = getattr(options, 'lock_steam_client', False)
@@ -8194,6 +8205,9 @@ def cmd_doctor(options):
 def cmd_install(options):
     """Serve the active host; `--lumen` opts in to the full Lumen pipeline."""
     global _TARGET_HOST
+    if getattr(options, 'lock_steam_client', False) and slssteam_elf_class() == 2:
+        print('REFUSING: install a 32-bit slsteam-moon first before locking Steam', file=sys.stderr)
+        return EXIT_REFUSED
     target = 'lumen' if getattr(options, 'lumen', False) else active_host()
     _TARGET_HOST = target
     try:
@@ -8268,6 +8282,11 @@ def _cmd_install(options, target):
         print('  bridge    boot.lua               reinstall (a base update wiped it)')
     steam_step = ((target == 'lumen' and not getattr(options, 'lumen', False))
                   or (target == 'luna' and getattr(options, 'lock_steam_client', False)))
+    if (steam_step and not getattr(options, 'keep_steam_client', False)
+            and not getattr(options, 'lock_steam_client', False)
+            and steam_client_kind() == 'steamrt64'):
+        print('steam     : 64-bit steamrt64 client kept (Luna does not pin it yet)')
+        steam_step = False
     if dry:
         if not getattr(options, 'no_steam_machine', False):
             code = steam_machine_action('install', dry_run=True,

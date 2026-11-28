@@ -1133,6 +1133,62 @@ class SteamClientArchTestCase(unittest.TestCase):
             luna.cmd_steam(argparse.Namespace(steam_action='status'))
         return out.getvalue()
 
+    def test_install_keeps_steamrt64_and_dry_run_reports_it(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        package = self.root / 'package/steam_client_steamrt64.manifest'
+        before = package.read_bytes()
+        options = argparse.Namespace(only=[], force=True, dry_run=False, keep_steam_client=False)
+        with mock.patch.object(luna, 'active_host', return_value='lumen'), \
+                mock.patch.object(luna, 'refuse_reasons', return_value=[]), \
+                mock.patch.object(luna, 'patcher', return_value=mock.Mock(returncode=0, stdout='', stderr='')), \
+                mock.patch.object(luna, 'plan', return_value=[]), \
+                mock.patch.object(luna, 'selected_addons', return_value=['luna']), \
+                mock.patch.object(luna, '_lock_steam_client', side_effect=AssertionError('lock called')), \
+                mock.patch.object(luna, '_rollback_steam_client', side_effect=AssertionError('rollback called')), \
+                mock.patch.object(luna, 'steam_machine_action', return_value=0), \
+                mock.patch.object(luna, 'write_install_snapshot'), \
+                mock.patch.object(luna, 'write_tooling'), \
+                mock.patch.object(luna, 'write_apply_unit'), \
+                mock.patch.object(luna, 'retire_lumen_hook'), \
+                mock.patch.object(luna, 'install_luna_host'), \
+                mock.patch.object(luna, 'clear_install_marker'), \
+                mock.patch.object(luna, 'ignore_pkg_hint', return_value=''):
+            for dry in (False, True):
+                options.dry_run = dry
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(luna.cmd_install(options), 0)
+                self.assertIn('64-bit steamrt64 client kept (Luna does not pin it yet)', out.getvalue())
+                self.assertEqual(package.read_bytes(), before)
+
+    def test_explicit_lock_refuses_elf64_without_changes(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        before = {str(p): p.read_bytes() for p in self.home.rglob('*') if p.is_file()}
+        options = argparse.Namespace(only=[], force=True, dry_run=False, keep_steam_client=False,
+                                     lock_steam_client=True)
+        with mock.patch.object(luna, 'active_host', return_value='lumen'), \
+                mock.patch.object(luna, '_rollback_steam_client', side_effect=AssertionError('rollback called')):
+            for dry in (False, True):
+                options.dry_run = dry
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    self.assertEqual(luna.cmd_install(options), luna.EXIT_REFUSED)
+                self.assertIn('32-bit slsteam-moon first', out.getvalue())
+            code, message = luna._lock_steam_client(True, lambda: True)
+            self.assertEqual(code, luna.EXIT_REFUSED)
+            self.assertIn('32-bit slsteam-moon first', message)
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.home.rglob('*') if p.is_file()})
+
+    def test_bootstrap_keeps_steamrt64(self):
+        self.this_machine()
+        with mock.patch.object(luna, '_lock_steam_client', side_effect=AssertionError('lock called')):
+            for dry in (False, True):
+                messages = []
+                self.assertEqual(luna.bootstrap_steam(argparse.Namespace(), messages.append, dry), 0)
+                self.assertIn('64-bit steamrt64 client kept (Luna does not pin it yet)', messages)
+
     def test_a_64_bit_install_reports_the_steamrt64_build_not_the_stale_ubuntu12_one(self):
         self.this_machine()
         self.assertEqual(luna.steam_client_kind(), 'steamrt64')
