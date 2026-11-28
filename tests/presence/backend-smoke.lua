@@ -81,6 +81,26 @@ plugin.register(reg)
 local get=call(reg,os.getenv('SLS_KIND')=='presence' and 'SlsPresenceGet' or 'SlsPlaytimeGet')
 assert(get.success and #get.apps==1 and get.apps[1]==620, 'manifest filtering failed')
 if os.getenv('SLS_KIND')=='presence' then
+  -- The 5 s tick scans /proc for the running game only when Discord can publish
+  -- it; with no Application ID (the default) or publishing off it scans nothing.
+  local fsmod=require('fs')
+  local real_list, scans=fsmod.list, 0
+  fsmod.list=function(path) if path=='/proc' then scans=scans+1; return {} end return real_list(path) end
+  local t=os.time()+100000
+  plugin.tick(t)                       -- let any due heartbeat run first
+  assert(call(reg,'SlsPresenceSetDiscord',json.encode({enabled=true,appId=''})).success)
+  scans=0; plugin.tick(t+5)
+  assert(scans==0, 'the tick scanned /proc without an Application ID: '..scans)
+  assert(call(reg,'SlsPresenceSetDiscord',json.encode({enabled=false,appId='123456789012345678'})).success)
+  scans=0; plugin.tick(t+10)
+  assert(scans==0, 'the tick scanned /proc with publishing disabled: '..scans)
+  assert(call(reg,'SlsPresenceSetDiscord',json.encode({enabled=true})).success)
+  scans=0; plugin.tick(t+15)
+  assert(scans>=1, 'a publishing tick must look for the running game')
+  assert(call(reg,'SlsPresenceSetDiscord',json.encode({enabled=true,appId=''})).success)
+  fsmod.list=real_list
+end
+if os.getenv('SLS_KIND')=='presence' then
   do
     local old=1000
     local s={owned={['620']=3000000001},running={['620']=3000000001},

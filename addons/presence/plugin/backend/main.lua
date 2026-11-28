@@ -883,7 +883,14 @@ function M.register(registry)
   local HEARTBEAT_SECONDS=30
   local last_heartbeat=0
   live.tick=function(now)
-    session.step({enabled=state.discordEnabled~=false,app_id=state.discordAppId},current_game(),now)
+    -- The 5 s tick only needs the running game when Discord can publish it:
+    -- with publishing off (no valid Application ID, or disabled) step() just
+    -- clears, and the status RPC finds the game itself. Skipping the full
+    -- /proc scan then (~2.6k file reads, ~17 ms on 880 processes) removes the
+    -- add-on's main idle cost on a default install.
+    local publishing=state.discordEnabled~=false and M.app_id_valid(state.discordAppId)
+    session.step({enabled=state.discordEnabled~=false,app_id=state.discordAppId},
+      publishing and current_game() or nil,now)
     -- Running-entry heartbeat: while a game is alive its epoch moves, and one
     -- the process table no longer shows is retired after the grace window.
     if now-last_heartbeat<HEARTBEAT_SECONDS then return end

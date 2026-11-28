@@ -83,7 +83,7 @@
     "presence": {
       "files": {
         "backend/main.lua": {
-          "sha256": "e0efe1c7987d21a4b4a6d29777878b0e2c8705bbaf1816e4c7e975fe46a7e879",
+          "sha256": "194b9e0abf19301b9b972ce4f334e84ccd86a3e7536fa65a92d8409d384cbd7a",
           "source_path": "plugin/backend/main.lua"
         },
         "plugin.json": {
@@ -100,7 +100,7 @@
         }
       },
       "plugin_version": "0.3.2-dev.2",
-      "source_commit": "4cdd63d3feec697ecdf34042c200fe45fbc1f704",
+      "source_commit": "b6c8f6c95b0f1674e4842ad17cdb8b4f653639a3",
       "source_repo": "https://github.com/pgm1207/slsteam-presence"
     },
     "sgdb": {
@@ -119,7 +119,7 @@
       "source_repo": "https://github.com/pgm1207/Luna"
     }
   },
-  "generated": "2026-11-28T15:31:08+0100",
+  "generated": "2026-11-28T23:40:46+0100",
   "shared": {
     "bridge/bridge.lua": {
       "sha256": "aeced944f64c5dc779c24ecf912bee2570760e7d5e35f90b26f9aa1042cccb2c",
