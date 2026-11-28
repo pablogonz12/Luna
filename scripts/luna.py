@@ -3223,7 +3223,11 @@ def cmd_autoupdate(options):
         pending_steam = read_steam_pending()
         if pending_steam:
             steam_job = pending_steam.get('action')
-            if steam_job == 'update':
+            if steam_job in ('update', 'cache') and steam_client_kind() == 'steamrt64':
+                ok, message = False, STEAMRT64_UNSUPPORTED
+                with contextlib.suppress(OSError):
+                    steam_pending_path().unlink()  # it would be refused on every tick
+            elif steam_job == 'update':
                 ok, message = _apply_steam_update()
             elif steam_job == 'cache':
                 build = steam_client_build()
@@ -3233,7 +3237,7 @@ def cmd_autoupdate(options):
                 try:
                     _cache_client_packages(build)
                     ok, message = True, 'cached Steam client %s' % build
-                except OSError as error:
+                except (OSError, ValueError) as error:
                     ok, message = False, 'could not cache the client: %s' % error
                 if ok:
                     try:
@@ -3449,17 +3453,56 @@ def steam_tools_files():
             'library-inject.so': base / 'library-inject.so'}
 
 
+STEAM_CLIENT_MANIFESTS = {'ubuntu12': 'steam_client_ubuntu12.manifest',
+                          'steamrt64': 'steam_client_steamrt64.manifest'}
+
+
+def steam_client_kind():
+    """'steamrt64' or 'ubuntu12': the client Valve's steam.sh selects.
+
+    Selection only, with steam.sh's rules (STEAM_FORCE_CLIENT, the disable
+    marker, an executable steamrt64/steam). Whether that client is consistent
+    with a pin, a lock or its binary's ELF class is active_steam_elf_class()'s
+    job: reporting must name the client even when that validation fails (an
+    ubuntu12 hard lock left on a 64-bit install is exactly when the SLSsteam
+    mismatch warning matters). Update operations keep failing closed on it.
+    """
+    root = steam_home()
+    force = os.environ.get('STEAM_FORCE_CLIENT', '')
+    disabled = (root / '.steam-disable-steamrt64-client').exists()
+    if force in ('ubuntu12_32', 'scout', 'ldlp'):
+        disabled = True
+    elif force in ('steamrt64', 'steamrt3c', 'steamrt'):
+        disabled = False
+    binary64 = root / 'steamrt64' / 'steam'
+    return 'steamrt64' if not disabled and os.access(binary64, os.X_OK) else 'ubuntu12'
+
+
+STEAMRT64_UNSUPPORTED = ('Steam runs the 64-bit steamrt64 client; Luna pins, caches, recovers and '
+                         'updates only the 32-bit ubuntu12 client so far. Nothing was changed. '
+                         '(`luna steam lock` still rolls back to ubuntu12.)')
+
+
+def _receipt_client(receipt):
+    # Receipts written before steamrt64 support describe the ubuntu12 client.
+    return str(receipt.get('client') or 'ubuntu12')
+
+
 def steam_client_build():
     """Verified installed binaries, then the on-disk manifest, then runtime logs.
 
+    Every source is read for the client steam.sh selects: a 64-bit install keeps
+    a stale ubuntu12 manifest and receipt around (both still "match" because
+    those files are untouched), and they must not be reported as its build.
     A package manifest alone does NOT prove that its client was extracted.
     The install receipt is preferred only while the core executable hashes match.
     Newer clients log "Client version: 0" at startup, so a zero report is
     treated as "no information" rather than a build number.
     """
+    kind = steam_client_kind() or 'ubuntu12'
     receipt = read_json_file(luna_tools_dir() / 'steam-client-installed.json') or {}
     core = receipt.get('core') or {}
-    if core:
+    if core and _receipt_client(receipt) == kind:
         try:
             if all(sha256(steam_home() / _steam_payload_path(name)) == digest
                    for name, digest in core.items()):
@@ -3467,7 +3510,7 @@ def steam_client_build():
         except (OSError, ValueError):
             pass
     try:
-        manifest = (steam_home() / 'package' / 'steam_client_ubuntu12.manifest').read_text(
+        manifest = (steam_home() / 'package' / STEAM_CLIENT_MANIFESTS[kind]).read_text(
             encoding='utf-8', errors='replace')
         found = re.findall(r'"version"\s+"(\d+)"', manifest)
         manifest_build = next((build for build in reversed(found) if build != '0'), '')
@@ -3747,8 +3790,9 @@ def steam_state():
     cache_ready = bool(cached) and (steam_cache_dir() / 'package').is_dir()
     packages_match = packages_match_cache() if cache_ready else None
     receipt = read_json_file(luna_tools_dir() / 'steam-client-installed.json') or {}
+    kind = steam_client_kind()
     binaries_match = None
-    if receipt.get('core'):
+    if receipt.get('core') and _receipt_client(receipt) == (kind or 'ubuntu12'):
         try:
             binaries_match = all(sha256(steam_home() / _steam_payload_path(name)) == digest
                                  for name, digest in receipt['core'].items())
@@ -3778,7 +3822,38 @@ def steam_state():
         'pacmanIgnored': pacman_ignored,
         'hardLock': bool(pin.get('hardLock')),
         'packageReadOnly': _package_read_only(),
+        'client': kind or '',
+        'slssteamClass': slssteam_elf_class(),
     }
+
+
+def slssteam_elf_class():
+    """1 (32-bit) or 2 (64-bit) for the installed SLSsteam.so, 0 when unreadable."""
+    path = steam_tools_files().get('SLSsteam.so')
+    try:
+        return elf_file_class(path) if path else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def steam_client_label(state):
+    """'1794536281 (steamrt64, 64-bit)'-style text for status output."""
+    build = state['build'] or 'unknown (Steam never logged a version here)'
+    kind = state.get('client') or ''
+    if not kind:
+        return build + ' (client architecture unknown)'
+    return '%s (%s, %s)' % (build, kind, '64-bit' if kind == 'steamrt64' else '32-bit')
+
+
+def slssteam_mismatch_note(state):
+    """A warning when the installed SLSsteam.so cannot load into the selected client."""
+    want = {'steamrt64': 2, 'ubuntu12': 1}.get(state.get('client') or '')
+    have = state.get('slssteamClass') or 0
+    if not want or not have or want == have:
+        return ''
+    return ('SLSsteam.so is %d-bit but Steam runs the %d-bit %s client: it cannot load '
+            '(games run unlicensed). Install the matching slsteam-moon build.'
+            % (32 if have == 1 else 64, 32 if want == 1 else 64, state['client']))
 
 
 def cached_client_build():
@@ -3892,6 +3967,8 @@ def _cache_client_packages(build):
     The cached manifest must describe `build`; a stale on-disk manifest (or a
     mislabeled earlier cache) is refused instead of silently relabeled.
     """
+    if steam_client_kind() == 'steamrt64':
+        raise ValueError(STEAMRT64_UNSUPPORTED)
     source = steam_home() / 'package'
     cache = steam_cache_dir()
     try:
@@ -4768,11 +4845,16 @@ def _refresh_steam_side():
         _steam_client_closed()
     except ValueError as error:
         return False, str(error), ''
+    # Before any write: the pin, block and cache below are ubuntu12-only.
+    if steam_client_kind() == 'steamrt64':
+        return False, STEAMRT64_UNSUPPORTED, ''
     if read_steam_pending():
         return False, 'a Steam task is already queued; run: luna steam cancel first', ''
     ok, message = _steam_force_update()
     if not ok:
         return False, message, ''
+    if steam_client_kind() == 'steamrt64':  # the updater moved Steam to the 64-bit client
+        return False, 'Steam updated, but it now runs the 64-bit client; ' + STEAMRT64_UNSUPPORTED, ''
     build = steam_client_build()
     if not build:
         return False, ('Steam updated, but the new build cannot be determined; '
@@ -4843,8 +4925,11 @@ def cmd_steam(options):
     action = getattr(options, 'steam_action', '') or 'status'
     if action == 'status':
         state = steam_state()
-        print('client : %s' % (state['build'] or 'unknown (Steam never logged a version here)'))
-        print('pinned : %s' % (state['pinned'] or 'none (run: luna steam pin)'))
+        print('client : %s' % steam_client_label(state))
+        if state.get('client') == 'steamrt64' and not state['pinned']:
+            print('pinned : none (64-bit pinning arrives in a later Luna release)')
+        else:
+            print('pinned : %s' % (state['pinned'] or 'none (run: luna steam pin)'))
         print('packages: %s' % ('match the pin' if state['match']
                                  else 'DIFFER from the pin - run: luna steam recover (Steam closed)'
                                  if state['pinned'] and state['cacheReady']
@@ -4860,6 +4945,11 @@ def cmd_steam(options):
                      else ' and NOT ignored - add "IgnorePkg = steam" to /etc/pacman.conf (needs sudo)'))
         for name, digest in sorted(state['slssteam'].items()):
             print('%-16s %s' % (name + ':', digest[:12] if digest else '(missing)'))
+        if state.get('slssteamClass'):
+            print('SLSsteam arch:   %d-bit' % (32 if state['slssteamClass'] == 1 else 64))
+        mismatch = slssteam_mismatch_note(state)
+        if mismatch:
+            print('WARN   : MISMATCH: %s' % mismatch)
         if state['slssteamDrift']:
             print('WARN   : SLSsteam changed since the pin: %s' % ', '.join(state['slssteamDrift']))
         for line in heal_steam_lock(apply=False)['notes']:  # read-only: status never repairs
@@ -4869,7 +4959,9 @@ def cmd_steam(options):
         if warning:
             print('WARN   : %s' % warning)
         print(libcrypto_status()[1])
-        print('cache  : %s' % ('build ' + state['cachedBuild'] if state['cacheReady']
+        # The cache tooling is ubuntu12-only for now: say so on a 64-bit client.
+        stale_kind = ' (ubuntu12 client, not the one Steam runs)' if state.get('client') == 'steamrt64' else ''
+        print('cache  : %s' % ('build ' + state['cachedBuild'] + stale_kind if state['cacheReady']
                                 else 'empty (run: luna steam cache with Steam closed)'))
         pending = read_steam_pending()
         if pending:
@@ -4894,6 +4986,9 @@ def cmd_steam(options):
         return cmd_history(options)
     if action == 'ignore-pkg':
         return cmd_ignore_pkg(options)
+    if action in ('pin', 'cache', 'recover', 'update') and steam_client_kind() == 'steamrt64':
+        print('REFUSING: ' + STEAMRT64_UNSUPPORTED, file=sys.stderr)
+        return EXIT_REFUSED
     if action == 'pin':
         build = options.build or steam_client_build()
         if not build:
@@ -5042,6 +5137,9 @@ def cmd_steam(options):
 def steam_drift_note():
     """One-line summary for preflight/Health, or '' when nothing is wrong."""
     state = steam_state()
+    mismatch = slssteam_mismatch_note(state)
+    if mismatch:
+        return mismatch
     if state.get('binariesMatch') is False:
         return 'Steam client executables changed; close Steam and run: luna steam recover'
     if state['pinned'] and state['cacheReady'] and state['packagesMatch'] is False:
