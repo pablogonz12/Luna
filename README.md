@@ -2,7 +2,7 @@
 
 Steam panels for Linux, installed as one user service.
 
-[![Platform](https://img.shields.io/badge/platform-Linux-informational)](https://github.com/pgm1207/Luna)
+[![Platform](https://img.shields.io/badge/platform-Linux-informational)](https://github.com/pablogonz12/Luna)
 [![License](https://img.shields.io/badge/license-not%20declared-lightgrey)](THIRD_PARTY_NOTICES.md)
 
 Luna adds panels to the Steam client on Linux: playtime, presence, compression,
@@ -29,7 +29,7 @@ The diagram below is `docs/img/architecture.svg`:
 | Luna menu | Available | One Steam menu entry that holds the Luna pages |
 | Playtime | Available | Tracks and edits local playtime for shortcuts and non-Steam games |
 | Presence | Available | Shows selected non-Steam activity to friends |
-| Compressor | Available | Runs and monitors Btrfs game-compression jobs; needs the separate [btrfs-game-compressor](https://github.com/pgm1207/btrfs-game-compressor) tool |
+| Compressor | Available | Runs and monitors Btrfs game-compression jobs; needs the separate [btrfs-game-compressor](https://github.com/pablogonz12/btrfs-game-compressor) tool |
 | SteamGridDB artwork | Beta | Right-click a game, then Change artwork: grid, wide, hero, logo and icon, with backup and restore |
 | Graphics | Beta, read-only | Reports GPU, driver, kernel, the `lsfg-vk` layer and OptiScaler installs; installs nothing |
 | HowLongToBeat | Available | Local cached times, a HowLongToBeat tab and library sort with capsule hours |
@@ -61,7 +61,7 @@ Steam must be fully closed (Steam → Exit) before installing or uninstalling.
 Default install, Luna's own host, nothing else required:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pgm1207/Luna/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/pablogonz12/Luna/main/install.sh | bash
 ```
 
 The one-liner installs the newest *published release*, the tree CI ran the full
@@ -74,13 +74,13 @@ Opt in to the full pipeline (pins the Steam client, installs the pinned upstream
 base, then Luna on top):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pgm1207/Luna/main/install.sh | bash -s -- --lumen
+curl -fsSL https://raw.githubusercontent.com/pablogonz12/Luna/main/install.sh | bash -s -- --lumen
 ```
 
 From a checkout instead:
 
 ```bash
-git clone https://github.com/pgm1207/Luna.git
+git clone https://github.com/pablogonz12/Luna.git
 cd Luna
 bash install.sh --dry-run   # print the plan; writes nothing
 bash install.sh
