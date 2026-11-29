@@ -5182,7 +5182,38 @@ test('an older backend without the new playtime fields renders the old totals on
   assert.doesNotMatch(textOf(overlay),/This week/,'no weekly line without the new fields');
   assert.doesNotMatch(textOf(overlay),/per day/);
   assert.match(textOf(overlay),/Last 30 days/,'the three totals are unchanged');
+  assert.match(textOf(overlay),/daily chart appears when the Playtime backend provides daily data/);
   assert.match(textOf(overlay),/2\.00 h|2 h/,'the totals still show');
+});
+
+test('empty Graphics gives a sysfs and driver recovery hint',async()=>{
+  const document=fakeDom();
+  const {overlay}=await openGraphicsPage(document,{graphicsGpus:[]});
+  assert.match(textOf(overlay),/\/sys\/class\/drm.*GPU driver.*Refresh/);
+});
+
+test('unhealthy Presence tells the user what to check',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {w}=fakeWindow(document,{presence:{success:true,state:{owned:{},running:{}},runtime:{healthy:false}}});
+  mount(w);
+  document.getElementById('sls-luna-btn').click();
+  await settle(40);
+  const overlay=document.getElementById('sls-luna-overlay');
+  findNode(overlay,node=>(node.className||'').startsWith('sls-luna-tab')&&node.textContent==='Presence').onclick();
+  await settle(40);
+  assert.match(textOf(overlay),/Check that Steam is running and Luna is attached, then press Refresh above/);
+});
+
+test('empty Health names the Refresh control',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {w}=fakeWindow(document);
+  mount(w);
+  document.getElementById('sls-luna-btn').click();
+  findNode(document.getElementById('sls-luna-overlay'),
+    node=>(node.className||'').startsWith('sls-luna-tab')&&node.textContent==='Health').onclick();
+  assert.match(textOf(document.getElementById('sls-luna-overlay')),/No health report yet - press Refresh above/);
 });
 
 test('the daily chart rejects malformed data instead of drawing it',()=>{

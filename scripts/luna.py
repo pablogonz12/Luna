@@ -1329,9 +1329,12 @@ def live_status(targets):
                                         if boot_file().is_file() else ''),
                                 'attached': None, 'addon_count': None}
             return result
+        probe_stage = 'port'
         try:
             port = selftest.cef_port(prefer=(host,))
-            target = selftest.pick_target(selftest.list_targets(port))
+            targets = selftest.list_targets(port)
+            probe_stage = 'target'
+            target = selftest.pick_target(targets)
             if not target or not selftest._is_websocket(target):
                 raise selftest.Unreachable('Steam Library CDP target unavailable')
             cdp = selftest.CDP(target['webSocketDebuggerUrl']).connect()
@@ -1365,12 +1368,15 @@ def live_status(targets):
                     state.update(answered=False, error=str(error))
             result['message'] = 'live backend probes complete'
         except (selftest.CDPError, selftest.Unreachable, OSError) as error:
-            result['message'] = 'live status unavailable: %s' % error
+            hint = ('Check that Steam exposes its CDP debugging port'
+                    if probe_stage == 'port' else
+                    'Check Steam’s Library is open and Luna is attached')
+            result['message'] = 'live status unavailable: %s. %s, then retry luna status --live' % (error, hint)
         finally:
             if cdp:
                 cdp.close()
     else:
-        result['message'] = 'Steam is closed; live backend health is unavailable'
+        result['message'] = 'Steam is closed; live backend health is unavailable. Start Steam, then retry luna status --live'
     # Re-read after probing: the first RPC can establish attachment.
     again = read_json_file(bridge_heartbeat_path())
     heartbeat = again if isinstance(again, dict) and again else heartbeat
@@ -8254,6 +8260,9 @@ def cmd_doctor(options):
     for item in findings:
         print('WARN: app %s: %s (missing: %s)' % (item['appid'] or '?', item['option'],
                                                    ', '.join(item['missing'])))
+    if findings:
+        print('Fix the missing path or remove it from the game’s Steam Properties > Launch Options '
+              '(use the app ID to identify the game).')
     print('\n== pacman ==')
     print(ignore_pkg_hint() or 'ok: nothing to do')
     print('\n== payloads (local only, no network) ==')

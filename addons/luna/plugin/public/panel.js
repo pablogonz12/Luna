@@ -1521,8 +1521,7 @@
 
     /* The 30-day view the newer backend can answer for: 30 plain divs, no
        canvas and no per-pixel work, so a menu repaint stays cheap. An older
-       backend sends no `daily30`, which returns null here and the page keeps
-       exactly its three totals above: no chart, no warning, no empty box. */
+       backend sends no `daily30`, which returns null here. */
     function playtimeChart() {
       const stats = (snapshot && snapshot.stats) || {};
       const chart = dailyBars(stats);
@@ -1623,6 +1622,12 @@
       if (snapshot) body.appendChild(statsRow());
       const chart = snapshot ? playtimeChart() : null;
       if (chart) body.appendChild(chart);
+      else if (snapshot) {
+        const note = document.createElement('p');
+        note.className = 'sls-luna-note';
+        note.textContent = 'The daily chart appears when the Playtime backend provides daily data.';
+        body.appendChild(note);
+      }
 
       search.value = query;
       body.appendChild(search);
@@ -1969,6 +1974,12 @@
         + (discord && discord.publishing === false ? ' Discord: not publishing.' : '')
         + (runtime.accountMismatch ? ' Account mismatch detected; nothing is being published.' : '');
       body.appendChild(health);
+      if (!runtime.healthy) {
+        const hint = document.createElement('p');
+        hint.className = 'sls-luna-note';
+        hint.textContent = 'Check that Steam is running and Luna is attached, then press Refresh above.';
+        body.appendChild(hint);
+      }
 
       if (Number(state.cleanup || 0) > 0) {
         const pending = document.createElement('p');
@@ -4614,7 +4625,7 @@
       line((system.distro || 'unknown distro') + (system.kernel ? ' \u00b7 kernel ' + system.kernel : ''));
 
       section('GPU');
-      if (!gpus.length) line('No GPU was detected through sysfs.');
+      if (!gpus.length) line('No GPU was detected through sysfs. Check that /sys/class/drm is available and your GPU driver is loaded, then press Refresh above.');
       gpus.forEach(gpu => {
         // "in use" and "primary" come from the backend fields; an older report
         // has neither and the line stays exactly as it was.
@@ -4696,7 +4707,7 @@
       en: {
         intro: 'Local diagnostics only: paths, versions, marker counts and file sizes. '
           + 'Nothing leaves this machine - use <strong>Copy diagnostics</strong> when reporting a problem.',
-        empty: 'No health report yet - the next Refresh loads it.',
+        empty: 'No health report yet - press Refresh above to load it.',
         needsAttention: n => 'Needs attention (' + n + ')',
         statusOk: 'Status',
         allGood: 'Everything looks good.',
@@ -4792,7 +4803,7 @@
       es: {
         intro: 'Solo diagnósticos locales: rutas, versiones, recuentos y tamaños. '
           + 'Nada sale de esta máquina; usa <strong>Copiar diagnóstico</strong> para informar de un problema.',
-        empty: 'Aún no hay informe de salud; la próxima actualización lo cargará.',
+        empty: 'Aún no hay informe de salud; pulsa Refresh arriba para cargarlo.',
         needsAttention: n => 'Necesita atención (' + n + ')',
         statusOk: 'Estado',
         allGood: 'Todo está bien.',
