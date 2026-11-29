@@ -774,6 +774,15 @@ class LiveStatusTest(SelftestBase):
             result = luna.live_status(('playtime',))
         self.assertIn('Luna is attached', result['message'])
 
+    def test_stale_port_suggests_port_check(self):
+        with mock.patch.object(luna, 'steam_running', return_value=True), \
+             mock.patch.object(luna_selftest, 'cef_port', return_value=1234), \
+             mock.patch.object(luna_selftest, 'list_targets',
+                               side_effect=luna_selftest.Unreachable('connection refused')):
+            result = luna.live_status(('playtime',))
+        self.assertIn('connection refused', result['message'])
+        self.assertIn('Check that Steam exposes its CDP debugging port', result['message'])
+
     def test_backend_failure_and_allowlist(self):
         steam = FakeSteam()
         original = steam.answer

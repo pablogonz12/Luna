@@ -1332,8 +1332,9 @@ def live_status(targets):
         probe_stage = 'port'
         try:
             port = selftest.cef_port(prefer=(host,))
+            targets = selftest.list_targets(port)
             probe_stage = 'target'
-            target = selftest.pick_target(selftest.list_targets(port))
+            target = selftest.pick_target(targets)
             if not target or not selftest._is_websocket(target):
                 raise selftest.Unreachable('Steam Library CDP target unavailable')
             cdp = selftest.CDP(target['webSocketDebuggerUrl']).connect()
