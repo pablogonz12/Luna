@@ -1216,6 +1216,13 @@ class SteamClientArchTestCase(unittest.TestCase):
         self.assertIn('read-only Steam', err.getvalue())
         self.assertEqual(luna.read_steam_pin(), prior)
 
+    def test_missing_pinned_slssteam_is_drift(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        self.assertEqual(self.steam_action('pin'), 0)
+        (self.sls / 'SLSsteam.so').unlink()
+        self.assertIn('SLSsteam changed since the pin (SLSsteam.so)', luna.steam_drift_note())
+
     def test_steamrt64_pin_ignores_and_preserves_ubuntu12_cache(self):
         self.this_machine()
         (self.sls / 'SLSsteam.so').write_bytes(ELF64)

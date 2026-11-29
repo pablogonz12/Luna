@@ -1872,13 +1872,16 @@ local function steam_client_state()  -- What `luna steam status` reports on the 
       for _, name in ipairs({ 'SLSsteam.so', 'library-inject.so' }) do
         local previous = tostring(pin.slssteam[name] or '')
         local path = home .. '/.local/share/SLSsteam/' .. name
-        if previous ~= '' and exists(path) then
-          local pipe = io.popen('sha256sum -- ' .. shq(path) .. ' 2>/dev/null')
-          if pipe then
-            local digest = (pipe:read('*l') or ''):match('^(%x+)') or ''
-            pipe:close()
-            if digest ~= '' and digest ~= previous then changed[#changed + 1] = name end
+        if previous ~= '' then
+          local digest = ''
+          if exists(path) then
+            local pipe = io.popen('sha256sum -- ' .. shq(path) .. ' 2>/dev/null')
+            if pipe then
+              digest = (pipe:read('*l') or ''):match('^(%x+)') or ''
+              pipe:close()
+            end
           end
+          if digest ~= previous then changed[#changed + 1] = name end
         end
       end
       if #changed > 0 then

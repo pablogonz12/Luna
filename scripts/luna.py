@@ -3852,7 +3852,7 @@ def steam_state():
     current_hashes = slssteam_hashes()
     pinned_hashes = pin.get('slssteam') or {}
     tools_drift = [name for name, digest in current_hashes.items()
-                   if digest and pinned_hashes.get(name) and digest != pinned_hashes[name]]
+                   if pinned_hashes.get(name) and digest != pinned_hashes[name]]
     pacman_managed, pacman_ignored = pacman_steam_state()
     return {
         'build': build,
