@@ -1340,6 +1340,45 @@ class LunaTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertNotIn('"owned"', (self.data / 'presence.json').read_text())
 
+    @unittest.skipIf(os.geteuid() == 0, 'root can read chmod 000 directories')
+    def test_backup_refuses_unreadable_directory(self):
+        blocked = self.data / 'compressor'
+        blocked.mkdir()
+        (blocked / 'state.json').write_text('state')
+        out = self.temp / 'unreadable-backup'
+        blocked.chmod(0)
+        try:
+            result = self.luna('backup', '--out', str(out))
+        finally:
+            blocked.chmod(0o700)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(str(blocked), result.stdout + result.stderr)
+        self.assertFalse(list(out.glob('*.tar.gz')))
+
+    def test_restore_preflights_destination_types(self):
+        (self.data / 'a.json').write_text('archived')
+        nested = self.data / 'z-parent' / 'child.json'
+        nested.parent.mkdir()
+        nested.write_text('archived')
+        (self.data / 'z-file.json').write_text('archived')
+        out = self.temp / 'destination-types'
+        self.assertEqual(self.luna('backup', '--out', str(out)).returncode, 0)
+        archive = next(out.glob('*.tar.gz'))
+        (self.data / 'a.json').write_text('current')
+        (self.data / 'z-file.json').unlink()
+        (self.data / 'z-file.json').mkdir()
+        nested.unlink()
+        nested.parent.rmdir()
+        nested.parent.write_text('blocking parent')
+        for force in (False, True):
+            args = ['restore', str(archive)] + (['--force'] if force else [])
+            result = self.luna(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('z-file.json', result.stdout + result.stderr)
+            self.assertIn('z-parent', result.stdout + result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+            self.assertEqual((self.data / 'a.json').read_text(), 'current')
+
     def test_backup_complete_set_and_running_guard(self):
         files = ['playtime/1.json', 'playtime/1.json.bak', 'playtime/1.writer.json',
                  'playtime/1.highwater.json', 'presence.json', 'accounts.json',

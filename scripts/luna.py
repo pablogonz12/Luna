@@ -3293,7 +3293,13 @@ def _backup_entries():
     """All regular user data, except Syncthing conflict copies and symlinks."""
     base = data_dir()
     entries = []
-    for directory, dirs, files in os.walk(base, followlinks=False):
+    if not base.exists():
+        return entries
+
+    def traversal_error(error):
+        raise error
+
+    for directory, dirs, files in os.walk(base, followlinks=False, onerror=traversal_error):
         dirs[:] = sorted(d for d in dirs if '.sync-conflict-' not in d
                          and not (Path(directory) / d).is_symlink())
         for name in sorted(files):
@@ -3308,7 +3314,12 @@ def cmd_backup(options):
     if steam_running() or lumen_running():
         print('REFUSING to back up: Steam or the Lumen sidecar is running. Close it first.')
         return EXIT_REFUSED
-    entries = _backup_entries()
+    try:
+        entries = _backup_entries()
+    except OSError as error:
+        print('REFUSING to back up: cannot read directory %s: %s'
+              % (error.filename, error.strerror), file=sys.stderr)
+        return 1
     if not entries:
         print('nothing to back up: %s holds no Luna data' % data_dir())
         return EXIT_OK
@@ -3394,6 +3405,13 @@ def cmd_restore(options):
             dest = data_dir() / rel
             if dest.resolve() != data_dir().resolve() / rel:
                 problems.append('unsafe destination: %s' % rel)
+                continue
+            if dest.exists() and not dest.is_file():
+                problems.append('destination is not a regular file: %s' % rel)
+                continue
+            if any((data_dir() / parent).exists() and not (data_dir() / parent).is_dir()
+                   for parent in Path(rel).parents):
+                problems.append('destination parent is not a directory: %s' % rel)
                 continue
             if dest.is_file() and sha256(dest) != sha256(source):
                 try:
