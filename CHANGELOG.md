@@ -3,6 +3,24 @@
 Notable changes to the Luna bundle. Versions follow the `luna` add-on payload
 (the bundle version); the other add-ons keep their own versions.
 
+## 0.15.1 — 2026-11-29
+
+- **Backup and restore**: back up add-on data as a complete set, with add-on
+  versions and file hashes. Backup refuses to run while Steam or Lumen is
+  running. Restore checks the whole archive before writing and refuses hash
+  mismatches or newer destination files unless you explicitly use `--force`.
+  Backups can contain private data; keep them private.
+- **64-bit Steam pin**: pin the current steamrt64 build from the command line
+  or with **Pin this build** in the panel. The soft pin blocks updates, can be
+  unpinned or healed, and reports client, build and tracked-file drift; it
+  does not roll back drift. Offline package caching and recovery, update and
+  refresh remain unsupported for steamrt64, as does the hard lock.
+- **Recovery guidance**: panel tabs explain empty and unavailable states and
+  suggest next steps. Refresh the library from HowLongToBeat, keep your
+  SteamGridDB search when no game matches, and retry a failed Lumen update
+  check with its error details. Doctor and live status give more specific
+  troubleshooting guidance without changing your configuration.
+
 ## 0.15.0 — 2026-11-29 — 64-bit Client support update
 
 - **Valve's 64-bit Steam client (steamrt64)**: Luna now works on it, together
