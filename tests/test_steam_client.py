@@ -654,6 +654,19 @@ class SteamHardLockTestCase(unittest.TestCase):
         self.assertIn('/gone/dir/tool', backups[0].read_text())
         self.assertEqual(luna.launchopts_warning(), '')
 
+    def test_doctor_explains_missing_launch_option(self):
+        path = self._localconfig('/gone/dir/tool %command%')
+        before = path.read_bytes()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            luna.cmd_doctor(argparse.Namespace(report=False))
+        text = out.getvalue()
+        self.assertIn('app 480', text)
+        self.assertIn('/gone/dir/tool', text)
+        self.assertIn('Steam Properties > Launch Options', text)
+        self.assertIn('Fix the missing path or remove it', text)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_launchopts_fix_refuses_while_steam_runs(self):
         path = self._localconfig('/gone/dir/tool %command%')
         original = path.read_text()

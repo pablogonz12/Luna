@@ -754,6 +754,7 @@ class LiveStatusTest(SelftestBase):
         with mock.patch.object(luna, 'steam_running', return_value=False):
             result = luna.live_status(('playtime',))
         self.assertIn('Steam is closed', result['message'])
+        self.assertIn('Start Steam, then retry luna status --live', result['message'])
         self.assertIsNone(result['addons']['playtime']['answered'])
         self.assertTrue(result['bridge']['attached'])
         self.assertEqual(result['bridge']['addon_count'], 2)
@@ -763,7 +764,15 @@ class LiveStatusTest(SelftestBase):
              mock.patch.object(luna_selftest, 'cef_port', side_effect=luna_selftest.Unreachable('port missing')):
             result = luna.live_status(('playtime',))
         self.assertIn('port missing', result['message'])
+        self.assertIn('Check that Steam exposes its CDP debugging port', result['message'])
         self.assertIsNone(result['addons']['playtime']['answered'])
+
+    def test_missing_target_suggests_attachment(self):
+        with mock.patch.object(luna, 'steam_running', return_value=True), \
+             mock.patch.object(luna_selftest, 'cef_port', return_value=1234), \
+             mock.patch.object(luna_selftest, 'list_targets', return_value=[]):
+            result = luna.live_status(('playtime',))
+        self.assertIn('Luna is attached', result['message'])
 
     def test_backend_failure_and_allowlist(self):
         steam = FakeSteam()
