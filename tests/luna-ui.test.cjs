@@ -1686,6 +1686,14 @@ test('the Health page explains a drifted Steam client in plain words',async()=>{
   assert.match(text,/IgnorePkg = steam/,'the pacman gap must name the exact conf line');
 });
 
+test('the steamrt64 pin button remains available when the update block is missing',async()=>{
+  for(const updatesBlocked of [false,true]){
+    const document=fakeDom();
+    await openUpdates(document,{steamClient:{client:'steamrt64',pinned:'1791918634',match:true,updatesBlocked}});
+    assert.equal(button(document,'Pin this build as known-good').disabled,updatesBlocked);
+  }
+});
+
 test('the Updates page keeps Steam on the known-good build and gates the latest behind a confirm',async()=>{
   const document=fakeDom();
   const {calls}=await openUpdates(document,{steamClient:{pinned:'1791918634',match:true}});

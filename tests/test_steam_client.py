@@ -1190,6 +1190,40 @@ class SteamClientArchTestCase(unittest.TestCase):
         self.assertFalse(luna.read_steam_pin())
         self.assertFalse(luna.steam_cfg_path().exists())
 
+    def test_steamrt64_pin_ignores_and_preserves_ubuntu12_cache(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        cache = luna.steam_cache_dir()
+        (cache / 'package').mkdir(parents=True)
+        (cache / 'build.txt').write_text('1792618285')
+        luna.write_json_file(cache / 'manifest.json', {'steam_client_steamrt64.manifest': [1, 1]})
+        before = {str(p): p.read_bytes() for p in cache.rglob('*') if p.is_file()}
+        self.assertEqual(self.steam_action('pin'), 0)
+        state = luna.steam_state()
+        self.assertTrue(state['match'])
+        self.assertIsNone(state['packagesMatch'])
+        self.assertNotIn('recover', luna.steam_drift_note())
+        self.assertNotIn('run: luna steam recover', self.status_text())
+        self.assertEqual(before, {str(p): p.read_bytes() for p in cache.rglob('*') if p.is_file()})
+
+    def test_steamrt64_pin_refuses_existing_ubuntu12_hard_lock(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        luna.write_json_file(luna.steam_pin_path(), {'clientBuild': '1792618285',
+                                                      'hardLock': {'rollback': 'ubuntu12'}})
+        self.write('Steam.cfg', luna.STEAM_HARD_CFG_BLOCK.encode(), 0o644)
+        (self.root / 'package').chmod(0o555)
+        self.addCleanup(lambda: (self.root / 'package').chmod(0o755))
+        before = {str(p): (p.read_bytes(), p.stat().st_mode) for p in self.home.rglob('*') if p.is_file()}
+        mode = (self.root / 'package').stat().st_mode
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(luna.cmd_steam(argparse.Namespace(steam_action='pin', build=None)), luna.EXIT_REFUSED)
+        self.assertIn('run luna steam unlock first', err.getvalue())
+        self.assertEqual(mode, (self.root / 'package').stat().st_mode)
+        self.assertEqual(before, {str(p): (p.read_bytes(), p.stat().st_mode)
+                                  for p in self.home.rglob('*') if p.is_file()})
+
     def test_install_keeps_steamrt64_and_dry_run_reports_it(self):
         self.this_machine()
         (self.sls / 'SLSsteam.so').write_bytes(ELF64)
