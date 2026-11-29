@@ -1,5 +1,7 @@
 # P1: detect stale pinned payloads automatically
 
+**Shipped in 0.15.0:** `luna verify --upstream` ([#30](https://github.com/pablogonz12/Luna/pull/30)).
+
 `vendor/MANIFEST.json` pins the add-on payloads to exact commits, which keeps
 installation offline and reproducible. Nothing currently notices when the add-on
 projects move ahead: `verify --sources` compares bytes, but only when a developer

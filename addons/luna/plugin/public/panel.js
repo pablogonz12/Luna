@@ -2380,7 +2380,7 @@
       if (job && job.error) {
         const errorLine = document.createElement('p');
         errorLine.className = 'sls-luna-note';
-        errorLine.textContent = job.error;
+        errorLine.textContent = job.error + ' Check the Log tab, then try the job again.';
         body.appendChild(errorLine);
       }
       if (job && job.stuck) {
@@ -2393,7 +2393,7 @@
         const refreshLine = document.createElement('p');
         refreshLine.className = 'sls-luna-note';
         refreshLine.textContent = compressor.rescan.failed
-          ? 'Snapshot refresh failed: ' + compressor.rescan.failed
+          ? 'Snapshot refresh failed: ' + compressor.rescan.failed + '. Check the Log tab, then press Scan library.'
           : 'Snapshot refresh pending; library results may be out of date.';
         body.appendChild(refreshLine);
       }
@@ -3765,8 +3765,24 @@
         const empty = document.createElement('p');
         empty.className = 'sls-luna-note';
         empty.textContent = library.length || Object.keys(records).length
-          ? 'Nothing matches that filter.' : 'No games known yet.';
+          ? 'Nothing matches that filter.' : 'No games known yet. Steam fills this list after the Library loads. '
+            + 'Open Library, then refresh the list.';
         body.appendChild(empty);
+        if (!library.length && !Object.keys(records).length) {
+          const retry = document.createElement('button');
+          retry.className = 'sls-luna-btn secondary';
+          retry.textContent = 'Refresh library';
+          retry.onclick = () => {
+            try {
+              w.localStorage.setItem('slsLunaLibraryRefresh', String(Date.now()) + '-' + Math.random());
+              hltbNotice = 'Refreshing the library. Open Library if no games appear.';
+            } catch (_) {
+              hltbNotice = 'Open Library, then reopen this tab.';
+            }
+            repaintIfOpen();
+          };
+          body.appendChild(retry);
+        }
         return body;
       }
       const list = document.createElement('div');
@@ -3833,6 +3849,7 @@
 
     async function searchSgdb(term) {
       if (!term) { sgdbNotice = 'Type a game name first.'; repaintIfOpen(); return; }
+      sgdbSearch.value = term;
       sgdbNotice = null;
       sgdbBusy = true;
       sgdbResults = null;
@@ -3841,7 +3858,7 @@
         const out = await rpc(w, 'SlsSgdbSearch', { raw: JSON.stringify({ term }) });
         sgdbResults = Array.isArray(out.games) ? out.games : [];
         if (!sgdbResults.length) {
-          sgdbNotice = 'No SteamGridDB game matched "' + term + '".';
+          sgdbNotice = 'No SteamGridDB game matched "' + term + '". Edit the title and press Find game again.';
         } else if (sgdbGame && !sgdbGame.sgdbId) {
           // Coming from a right-click request: use the best match but keep the
           // list visible so a different game can be picked.
@@ -5369,6 +5386,7 @@
         || rs === 'current' || rs === 'unknown' || checkedAt >= at);
       const view = { key: 'idle', text: '', components: [], checkedAt: checkedAt,
         checkFailed: Boolean(check.failed || (check.status && check.status.upstreamError)),
+        checkError: String(check.error || (check.status && check.status.upstreamError) || ''),
         checking: Boolean(check.checking) };
       view.components = (checkUsable ? asList(upstream.components)
         : (fresh && (rs === 'current' || rs === 'unknown') ? asList(result.compared) : []));
@@ -5920,8 +5938,9 @@
         } else if (Object.keys(lumen.channels || {}).length) {
           line('Channels: ' + Object.keys(chan).sort().map(name => name + ' ' + chan[name]).join(' · '));
         }
-        if (view.checkFailed && !view.components.length) {
-          line('The last check did not finish. Try again when you are online.');
+        if (view.checkFailed) {
+          text('sls-luna-error', 'The last check failed'
+            + (view.checkError ? ': ' + view.checkError : '. Try again when you are online.'));
         }
         if (acts.choice.show) {
           text('sls-luna-error', 'Millennium is installed on this machine. An update would remove it '
@@ -5931,7 +5950,7 @@
           row(pickRow('keep', 'Keep Millennium'), pickRow('remove', 'Remove Millennium'));
         }
         const buttons = [
-          button(view.checking ? 'Checking…' : 'Check for updates', () => runLumenAction('check'), true,
+          button(view.checking ? 'Checking…' : view.checkFailed ? 'Check again' : 'Check for updates', () => runLumenAction('check'), true,
             !acts.check.enabled),
           button(acts.update.label, () => { lumenConfirm = { kind: 'lumen' }; repaintIfOpen(); }, false,
             !acts.update.enabled),
@@ -7930,6 +7949,13 @@
       if (document.hidden !== true) { syncShelfObserver(); scheduleShelfRefresh(0); }
     });
     life.listen(w, 'focus', () => { syncShelfObserver(); });
+    life.listen(w, 'storage', event => {
+      if (event && event.key === 'slsLunaLibraryRefreshDone') {
+        hltbNotice = null;
+        forgetHltbRev();
+        refreshHltb();
+      }
+    });
     syncShelfObserver();
     // Resume a background fetch pass after a Steam restart without making the
     // user open the menu: load the local times and continue where it left off.
