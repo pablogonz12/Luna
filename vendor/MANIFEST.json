@@ -37,7 +37,7 @@
     "luna": {
       "files": {
         "backend/main.lua": {
-          "sha256": "8a0da0a7f846081bf7b511aa5b27907b7aaa03314860867829854220a51edee4",
+          "sha256": "638f8b12b256bfd2bda1e2743ebe07ad0ff5301b3b54b019c8dec5ee6c4655bf",
           "source_path": "plugin/backend/main.lua"
         },
         "plugin.json": {
@@ -49,12 +49,12 @@
           "source_path": "plugin/public/agent.js"
         },
         "public/panel.js": {
-          "sha256": "94f896df87f4bc6a9731881df69e56d57f5f4fa189c4d2e9d606eafc8c94febb",
+          "sha256": "e5dc8a42232c077116203cb94859ebd1ac70d89d6ef3c23fb13a5eb86f146130",
           "source_path": "plugin/public/panel.js"
         }
       },
       "plugin_version": "0.15.0",
-      "source_commit": "5a9d948d5a51272bb5239e94ccf485833ac28728",
+      "source_commit": "01d9333d827d7c93f0ed4cbb58893bf7be0a8bd7",
       "source_repo": "https://github.com/pablogonz12/Luna"
     },
     "playtime": {
@@ -119,7 +119,7 @@
       "source_repo": "https://github.com/pgm1207/Luna"
     }
   },
-  "generated": "2026-11-29T14:44:01+0100",
+  "generated": "2026-11-29T21:10:50+0100",
   "shared": {
     "bridge/bridge.lua": {
       "sha256": "aeced944f64c5dc779c24ecf912bee2570760e7d5e35f90b26f9aa1042cccb2c",

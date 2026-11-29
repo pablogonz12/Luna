@@ -3495,7 +3495,7 @@ def steam_client_kind():
     return 'steamrt64' if not disabled and os.access(binary64, os.X_OK) else 'ubuntu12'
 
 
-STEAMRT64_UNSUPPORTED = ('Steam runs the 64-bit steamrt64 client; Luna pins, caches, recovers and '
+STEAMRT64_UNSUPPORTED = ('Steam runs the 64-bit steamrt64 client; Luna caches, recovers and '
                          'updates only the 32-bit ubuntu12 client so far. Nothing was changed. '
                          '(`luna steam lock` still rolls back to ubuntu12.)')
 
@@ -3713,6 +3713,32 @@ def new_steam_pin(build):
     return pin
 
 
+STEAMRT64_CORE = ('steamrt64/steam', 'steamrt64/steamclient.so', 'steamrt64/steamui.so')
+
+
+def steamrt64_core_hashes():
+    return {name: sha256(steam_home() / name) for name in STEAMRT64_CORE
+            if (steam_home() / name).is_file()}
+
+
+def steam_pin_drift(pin, kind, build):
+    if not pin.get('clientBuild'):
+        return ''
+    pin_kind = _receipt_client(pin)
+    if kind and pin_kind != kind:
+        return 'pin is for the %s client, but Steam selects %s' % (pin_kind, kind)
+    if pin_kind == 'steamrt64':
+        try:
+            changed = steamrt64_core_hashes() != (pin.get('core') or {})
+        except OSError:
+            changed = True
+        if build != str(pin['clientBuild']) or changed:
+            return ('Steam 64-bit client changed since the pin: %s -> %s; '
+                    'verify SLSsteam loads, then: luna steam pin'
+                    % (pin['clientBuild'], build or 'unknown'))
+    return ''
+
+
 @contextlib.contextmanager
 def steam_package_writable():
     """Let Luna write into SDIR/package despite the hard lock's read-only bit.
@@ -3805,9 +3831,11 @@ def steam_state():
     except OSError:
         cached = ''
     cache_ready = bool(cached) and (steam_cache_dir() / 'package').is_dir()
-    packages_match = packages_match_cache() if cache_ready else None
-    receipt = read_json_file(luna_tools_dir() / 'steam-client-installed.json') or {}
     kind = steam_client_kind()
+    cache_applicable = cache_ready and kind != 'steamrt64'
+    packages_match = packages_match_cache() if cache_applicable else None
+    receipt = read_json_file(luna_tools_dir() / 'steam-client-installed.json') or {}
+    pin_drift = steam_pin_drift(pin, kind, build)
     binaries_match = None
     if receipt.get('core') and _receipt_client(receipt) == (kind or 'ubuntu12'):
         try:
@@ -3815,18 +3843,22 @@ def steam_state():
                                  for name, digest in receipt['core'].items())
         except (OSError, ValueError):
             binaries_match = False
-    if cache_ready:
+    if cache_applicable:
         match = packages_match is True and binaries_match is not False and build == pinned
     else:
         match = bool(build and pinned and build == pinned)
+    if pin_drift:
+        match = False
     current_hashes = slssteam_hashes()
     pinned_hashes = pin.get('slssteam') or {}
     tools_drift = [name for name, digest in current_hashes.items()
-                   if digest and pinned_hashes.get(name) and digest != pinned_hashes[name]]
+                   if pinned_hashes.get(name) and digest != pinned_hashes[name]]
     pacman_managed, pacman_ignored = pacman_steam_state()
     return {
         'build': build,
         'pinned': pinned,
+        'pinClient': _receipt_client(pin) if pinned else '',
+        'drift': pin_drift,
         'match': match,
         'packagesMatch': packages_match,
         'binariesMatch': binaries_match,
@@ -4945,13 +4977,11 @@ def cmd_steam(options):
     if action == 'status':
         state = steam_state()
         print('client : %s' % steam_client_label(state))
-        if state.get('client') == 'steamrt64' and not state['pinned']:
-            print('pinned : none (64-bit pinning arrives in a later Luna release)')
-        else:
-            print('pinned : %s' % (state['pinned'] or 'none (run: luna steam pin)'))
+        print('pinned : %s' % ((state['pinned'] + ' (' + state['pinClient'] + ')')
+                               if state['pinned'] else 'none (run: luna steam pin)'))
         print('packages: %s' % ('match the pin' if state['match']
                                  else 'DIFFER from the pin - run: luna steam recover (Steam closed)'
-                                 if state['pinned'] and state['cacheReady']
+                                 if state['pinned'] and state['cacheReady'] and state['client'] != 'steamrt64'
                                  else 'unknown (no cache)'))
         print('updates: %s' % ('blocked (steam.cfg)' if state['updatesBlocked'] else 'NOT blocked'))
         if state['hardLock']:
@@ -5005,18 +5035,36 @@ def cmd_steam(options):
         return cmd_history(options)
     if action == 'ignore-pkg':
         return cmd_ignore_pkg(options)
-    if action in ('pin', 'cache', 'recover', 'update') and steam_client_kind() == 'steamrt64':
+    if action in ('cache', 'recover', 'update') and steam_client_kind() == 'steamrt64':
         print('REFUSING: ' + STEAMRT64_UNSUPPORTED, file=sys.stderr)
         return EXIT_REFUSED
     if action == 'pin':
-        build = options.build or steam_client_build()
+        kind = steam_client_kind()
+        if kind == 'steamrt64':
+            if steam_hard_lock_active():
+                print('REFUSING: hard lock is active; run luna steam unlock first', file=sys.stderr)
+                return EXIT_REFUSED
+            mismatch = slssteam_mismatch_note(steam_state())
+            if mismatch or slssteam_elf_class() != 2:
+                print('REFUSING: ' + (mismatch or 'SLSsteam.so must be ELF64 to pin the 64-bit client'),
+                      file=sys.stderr)
+                return EXIT_REFUSED
+        build = steam_client_build() if kind == 'steamrt64' else options.build or steam_client_build()
         if not build:
             print('cannot determine the client build; pass --build N explicitly', file=sys.stderr)
             return 2
         pin = new_steam_pin(build)
-        luna_tools_dir().mkdir(parents=True, exist_ok=True)
-        write_json_file(steam_pin_path(), pin)
-        ensure_steam_cfg_block()
+        if kind == 'steamrt64':
+            pin.pop('hardLock', None)
+            pin['client'] = kind
+            pin['core'] = steamrt64_core_hashes()
+        try:
+            ensure_steam_cfg_block()
+            luna_tools_dir().mkdir(parents=True, exist_ok=True)
+            write_json_file(steam_pin_path(), pin)
+        except OSError as error:
+            print('cannot pin Steam: could not write update block or pin: %s' % error, file=sys.stderr)
+            return 1
         print('pinned Steam client %s with current SLSsteam hashes; updates blocked via steam.cfg' % build)
         return EXIT_OK
     if action == 'lock':
@@ -5053,12 +5101,9 @@ def cmd_steam(options):
             print('the hard lock is active (package/ read-only); run: luna steam unlock',
                   file=sys.stderr)
             return 1
-        try:
-            steam_pin_path().unlink()
-            remove_steam_pin()
-            print('pin removed')
-        except OSError:
-            print('no pin to remove')
+        had_pin = bool(read_steam_pin())
+        remove_steam_pin()
+        print('pin removed' if had_pin else 'no pin to remove')
         if remove_steam_cfg_block():
             print('update block removed: Steam may update itself again')
         else:
@@ -5156,12 +5201,15 @@ def cmd_steam(options):
 def steam_drift_note():
     """One-line summary for preflight/Health, or '' when nothing is wrong."""
     state = steam_state()
+    if state['drift']:
+        return state['drift']
     mismatch = slssteam_mismatch_note(state)
     if mismatch:
         return mismatch
     if state.get('binariesMatch') is False:
         return 'Steam client executables changed; close Steam and run: luna steam recover'
-    if state['pinned'] and state['cacheReady'] and state['packagesMatch'] is False:
+    if (state['client'] != 'steamrt64' and state['pinned'] and state['cacheReady']
+            and state['packagesMatch'] is False):
         return ('Steam client packages changed since the pin; close Steam and run: luna steam recover')
     if state['slssteamDrift']:
         return ('SLSsteam changed since the pin (%s); re-pin after verifying: luna steam pin'
@@ -5210,6 +5258,11 @@ def heal_steam_lock(apply=True):
     pin = read_steam_pin()
     if not pin or not (pin.get('clientBuild') or pin.get('hardLock')):
         return result
+    result['pinned'] = True
+    drift = steam_pin_drift(pin, steam_client_kind(), steam_client_build())
+    if _receipt_client(pin) != (steam_client_kind() or 'ubuntu12'):
+        result['notes'].append(drift)
+        return result
     if apply:
         if not steam_pin_path().is_file():  # restore the primary from the copy
             with contextlib.suppress(OSError):
@@ -5219,7 +5272,7 @@ def heal_steam_lock(apply=True):
     if not steam_home().is_dir():
         return result
     result['pinned'] = True
-    hard = steam_hard_lock_active()
+    hard = steam_hard_lock_active() and _receipt_client(pin) != 'steamrt64'
     paths = steam_cfg_paths() if hard else [steam_cfg_path()]
     block = STEAM_HARD_CFG_BLOCK if hard else STEAM_CFG_BLOCK
     names = ' + '.join(path.name for path in paths)
@@ -5241,6 +5294,11 @@ def heal_steam_lock(apply=True):
     if drift:
         result['notes'].append('SLSsteam changed since the pin (%s); NOT re-pinned. '
                                'Verify it, then run: luna steam pin' % ', '.join(drift))
+    if _receipt_client(pin) == 'steamrt64':
+        client_drift = steam_pin_drift(pin, steam_client_kind(), steam_client_build())
+        if client_drift:
+            result['notes'].append(client_drift)
+        return result
     lib_state, lib_text = libcrypto_status()
     if lib_state == 'missing':
         if apply:

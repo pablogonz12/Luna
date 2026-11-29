@@ -1146,6 +1146,117 @@ class SteamClientArchTestCase(unittest.TestCase):
             luna.cmd_steam(argparse.Namespace(steam_action='status'))
         return out.getvalue()
 
+    def steam_action(self, action):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return luna.cmd_steam(argparse.Namespace(steam_action=action, build=None))
+
+    def test_steamrt64_pin_heal_drift_and_unpin(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        self.write('steamrt64/steamclient.so', ELF64)
+        self.assertEqual(self.steam_action('pin'), 0)
+        pin = luna.read_steam_pin()
+        self.assertEqual(pin['client'], 'steamrt64')
+        self.assertEqual(pin['clientBuild'], '1794536281')
+        self.assertEqual(set(pin['core']), {'steamrt64/steam', 'steamrt64/steamclient.so'})
+        self.assertTrue(luna.steam_updates_blocked())
+        self.assertIn('pinned : 1794536281 (steamrt64)', self.status_text())
+        luna.steam_cfg_path().unlink()
+        luna.heal_steam_lock()
+        self.assertTrue(luna.steam_updates_blocked())
+        self.write('steamrt64/steamclient.so', b'changed')
+        self.assertIn('1794536281 -> 1794536281', luna.steam_drift_note())
+        self.assertFalse(luna.steam_state()['match'])
+        self.manifest('steamrt64', '1794536282')
+        self.assertIn('1794536281 -> 1794536282', luna.steam_drift_note())
+        self.assertIn('1794536281 -> 1794536282', self.status_text())
+        self.assertEqual(self.steam_action('unpin'), 0)
+        self.assertFalse(luna.read_steam_pin())
+        self.assertFalse(luna.steam_cfg_path().exists())
+
+    def test_other_client_pin_heal_does_nothing(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        luna.write_json_file(luna.steam_pin_path(), {'clientBuild': '1792618285',
+                                                      'hardLock': {'rollback': 'ubuntu12'}})
+        before = {str(p): (p.read_bytes(), p.stat().st_mode) for p in self.home.rglob('*') if p.is_file()}
+        self.assertIn('pin is for the ubuntu12 client', luna.steam_drift_note())
+        luna.heal_steam_lock()
+        after = {str(p): (p.read_bytes(), p.stat().st_mode) for p in self.home.rglob('*') if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_steamrt64_pin_on_ubuntu12_never_heals(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        self.assertEqual(self.steam_action('pin'), 0)
+        self.write('.steam-disable-steamrt64-client', b'', 0o644)
+        before = {str(p): (p.read_bytes(), p.stat().st_mode) for p in self.home.rglob('*') if p.is_file()}
+        self.assertIn('pin is for the steamrt64 client', luna.steam_drift_note())
+        luna.heal_steam_lock()
+        self.assertEqual(before, {str(p): (p.read_bytes(), p.stat().st_mode)
+                                  for p in self.home.rglob('*') if p.is_file()})
+
+    def test_steamrt64_pin_rejects_elf32(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF32)
+        self.assertEqual(self.steam_action('pin'), luna.EXIT_REFUSED)
+        self.assertFalse(luna.read_steam_pin())
+        self.assertFalse(luna.steam_cfg_path().exists())
+
+    def test_pin_does_not_record_if_block_write_fails(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        prior = {'clientBuild': 'old', 'client': 'steamrt64'}
+        luna.write_json_file(luna.steam_pin_path(), prior)
+        err = io.StringIO()
+        with mock.patch.object(luna, 'ensure_steam_cfg_block', side_effect=PermissionError('read-only Steam')), \
+                contextlib.redirect_stderr(err):
+            code = luna.cmd_steam(argparse.Namespace(steam_action='pin', build=None))
+        self.assertNotEqual(code, 0)
+        self.assertIn('read-only Steam', err.getvalue())
+        self.assertEqual(luna.read_steam_pin(), prior)
+
+    def test_missing_pinned_slssteam_is_drift(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        self.assertEqual(self.steam_action('pin'), 0)
+        (self.sls / 'SLSsteam.so').unlink()
+        self.assertIn('SLSsteam changed since the pin (SLSsteam.so)', luna.steam_drift_note())
+
+    def test_steamrt64_pin_ignores_and_preserves_ubuntu12_cache(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        cache = luna.steam_cache_dir()
+        (cache / 'package').mkdir(parents=True)
+        (cache / 'build.txt').write_text('1792618285')
+        luna.write_json_file(cache / 'manifest.json', {'steam_client_steamrt64.manifest': [1, 1]})
+        before = {str(p): p.read_bytes() for p in cache.rglob('*') if p.is_file()}
+        self.assertEqual(self.steam_action('pin'), 0)
+        state = luna.steam_state()
+        self.assertTrue(state['match'])
+        self.assertIsNone(state['packagesMatch'])
+        self.assertNotIn('recover', luna.steam_drift_note())
+        self.assertNotIn('run: luna steam recover', self.status_text())
+        self.assertEqual(before, {str(p): p.read_bytes() for p in cache.rglob('*') if p.is_file()})
+
+    def test_steamrt64_pin_refuses_existing_ubuntu12_hard_lock(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        luna.write_json_file(luna.steam_pin_path(), {'clientBuild': '1792618285',
+                                                      'hardLock': {'rollback': 'ubuntu12'}})
+        self.write('Steam.cfg', luna.STEAM_HARD_CFG_BLOCK.encode(), 0o644)
+        (self.root / 'package').chmod(0o555)
+        self.addCleanup(lambda: (self.root / 'package').chmod(0o755))
+        before = {str(p): (p.read_bytes(), p.stat().st_mode) for p in self.home.rglob('*') if p.is_file()}
+        mode = (self.root / 'package').stat().st_mode
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(luna.cmd_steam(argparse.Namespace(steam_action='pin', build=None)), luna.EXIT_REFUSED)
+        self.assertIn('run luna steam unlock first', err.getvalue())
+        self.assertEqual(mode, (self.root / 'package').stat().st_mode)
+        self.assertEqual(before, {str(p): (p.read_bytes(), p.stat().st_mode)
+                                  for p in self.home.rglob('*') if p.is_file()})
+
     def test_install_keeps_steamrt64_and_dry_run_reports_it(self):
         self.this_machine()
         (self.sls / 'SLSsteam.so').write_bytes(ELF64)
@@ -1291,10 +1402,10 @@ class SteamClientArchTestCase(unittest.TestCase):
         self.assertEqual(luna.steam_client_build(), '1794536281')
         self.assertIn('cannot load', luna.slssteam_mismatch_note(luna.steam_state()))
 
-    def test_pin_cache_recover_and_update_refuse_a_64_bit_client_and_change_nothing(self):
+    def test_cache_recover_and_update_refuse_a_64_bit_client_and_change_nothing(self):
         self.this_machine()
         before = sorted((p, p.stat().st_mtime_ns) for p in self.home.rglob('*') if p.is_file())
-        for action in ('pin', 'cache', 'recover', 'update'):
+        for action in ('cache', 'recover', 'update'):
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 code = luna.cmd_steam(argparse.Namespace(steam_action=action, build=None, now=False,
@@ -1335,7 +1446,7 @@ class SteamClientArchTestCase(unittest.TestCase):
         (self.sls / 'SLSsteam.so').write_bytes(ELF64)
         before = sorted((p, p.stat().st_mtime_ns) for p in self.home.rglob('*') if p.is_file())
         text = self.status_text()
-        self.assertIn('pinned : none (64-bit pinning', text)
+        self.assertIn('pinned : none (run: luna steam pin)', text)
         self.assertEqual(luna.heal_steam_lock(apply=True)['fixed'], [])
         after = sorted((p, p.stat().st_mtime_ns) for p in self.home.rglob('*') if p.is_file())
         self.assertEqual(before, after)

@@ -1741,6 +1741,43 @@ test('the Health page explains a drifted Steam client in plain words',async()=>{
   assert.match(text,/IgnorePkg = steam/,'the pacman gap must name the exact conf line');
 });
 
+test('the steamrt64 pin button remains available when the update block is missing',async()=>{
+  for(const updatesBlocked of [false,true]){
+    const document=fakeDom();
+    await openUpdates(document,{steamClient:{client:'steamrt64',pinned:'1791918634',match:true,updatesBlocked}});
+    assert.equal(button(document,'Pin this build as known-good').disabled,updatesBlocked);
+  }
+});
+
+test('the steamrt64 pin button allows re-pinning after SLSsteam drift even when blocked',async()=>{
+  const document=fakeDom();
+  await openUpdates(document,{steamClient:{client:'steamrt64',pinned:'1791918634',match:false,
+    updatesBlocked:true,drift:'SLSsteam changed since the pin'}});
+  assert.equal(button(document,'Pin this build as known-good').disabled,false);
+});
+
+test('ubuntu12 keeps the matching pin button disabled when the block is missing',async()=>{
+  const document=fakeDom();
+  await openUpdates(document,{steamClient:{client:'ubuntu12',pinned:'1791918634',match:true,updatesBlocked:false}});
+  assert.equal(button(document,'Pin this build as known-good').disabled,true);
+});
+
+test('Health shows the backend SLSsteam drift without suggesting recovery',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {w}=fakeWindow(document,{steamClient:{client:'steamrt64',pinned:'1791918634',match:true,
+    updatesBlocked:true,drift:'SLSsteam changed since the pin (SLSsteam.so); re-pin after verifying: luna steam pin'}});
+  mount(w);
+  document.getElementById('sls-luna-btn').click();
+  await settle(60);
+  findNode(document.getElementById('sls-luna-overlay'),
+    node=>(node.className||'').startsWith('sls-luna-tab')&&node.textContent.startsWith('Health')).onclick();
+  await settle(40);
+  const text=textOf(document.getElementById('sls-luna-overlay'));
+  assert.match(text,/SLSsteam changed since the pin/);
+  assert.doesNotMatch(text,/luna steam recover/);
+});
+
 test('the Updates page keeps Steam on the known-good build and gates the latest behind a confirm',async()=>{
   const document=fakeDom();
   const {calls}=await openUpdates(document,{steamClient:{pinned:'1791918634',match:true}});

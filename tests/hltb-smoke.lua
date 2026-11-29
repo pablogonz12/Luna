@@ -622,6 +622,27 @@ do
   put(home_dir .. '/.local/share/SLSsteam/SLSsteam.so', '\127ELF\2')
   st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
   assert(st.slssteamClass == 2 and st.slssteamMismatch == nil, 'a matching SLSsteam is not a mismatch')
+  local function hash(path)
+    local pipe = assert(io.popen('sha256sum -- ' .. string.format('%q', path)))
+    local result = assert(pipe:read('*l')):match('^(%x+)'); pipe:close(); return result
+  end
+  local sls = home_dir .. '/.local/share/SLSsteam/SLSsteam.so'
+  local pin_path = home_dir .. '/.local/share/Lumen/sls-luna/steam-pin.json'
+  put(pin_path, json.encode({ client='steamrt64', clientBuild='1794536281',
+    core={ ['steamrt64/steam']=hash(fake_steam .. '/steamrt64/steam') },
+    slssteam={ ['SLSsteam.so']=hash(sls), ['library-inject.so']='' } }))
+  st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
+  assert(st.match == true and not st.drift, 'unchanged client and SLSsteam must match the pin')
+  put(sls, '\127ELF\2changed')
+  st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
+  assert(tostring(st.drift):find('SLSsteam changed since the pin', 1, true), 'SLSsteam hash drift must be reported')
+  assert(st.match == false, 'SLSsteam drift must enable re-pinning')
+  os.remove(sls)
+  st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
+  assert(tostring(st.drift):find('SLSsteam changed since the pin (SLSsteam.so)', 1, true),
+    'a missing recorded SLSsteam file must be drift')
+  assert(st.match == false, 'missing SLSsteam must enable re-pinning')
+  os.remove(pin_path)
   put(fake_steam .. '/.steam-disable-steamrt64-client', '')
   st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
   assert(st.client == 'ubuntu12' and st.build == '1792618285', 'the disable marker selects ubuntu12')
