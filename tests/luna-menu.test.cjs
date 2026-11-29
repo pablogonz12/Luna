@@ -468,9 +468,11 @@ test('pushLibrary sends the inventory once and skips identical payloads',async()
   assert.deepEqual(payload.games,[{appid:1145360,name:'Hades',shortcut:false}]);
   assert.equal(await pushLibrary(w),false,'an unchanged list must not be re-sent');
   assert.equal(calls.length,1);
+  assert.equal(await pushLibrary(w,true),true,'an explicit refresh must resend the inventory');
+  assert.equal(calls.length,2);
   w.appStore.allApps.push({appid:620,app_type:1,display_name:'Portal 2'});
   assert.equal(await pushLibrary(w),true,'a changed list must be sent');
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,3);
   const failing={appStore:w.appStore,Millennium:{callServerMethod:()=>Promise.reject(Error('down'))}};
   const quiet=await pushLibrary(failing);
   assert.equal(quiet,false,'a failed push must not throw');
@@ -960,3 +962,28 @@ test('old backend unknown method falls back once and preserves revision polls',a
   assert.deepEqual(calls.map(c=>c.fn),['SlsHltbGames','SlsHltbGet','SlsHltbGet']);
   assert.deepEqual(calls[2].payload,{rev:'old'});
 });
+
+test('the agent handles a library refresh request through storage',async()=>{
+  const listeners=[];
+  const writes=new Map();
+  const calls=[];
+  const w={appStore:{allApps:[{appid:22,app_type:1,display_name:'Test game'}]},
+    localStorage:{getItem:k=>writes.get(k)||null,setItem:(k,v)=>writes.set(k,v),removeItem:k=>writes.delete(k)},
+    addEventListener:(type,fn)=>{if(type==='storage')listeners.push(fn);},
+    Millennium:{callServerMethod:(plugin,fn,args)=>{
+      calls.push(fn);
+      return JSON.stringify(fn==='SlsHltbLibrary'?{success:true}:{success:true,games:{}});
+    }}};
+  const warn=console.warn;
+  console.warn=()=>{};
+  try {
+    bootLunaMenu(w);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    const before=calls.filter(fn=>fn==='SlsHltbLibrary').length;
+    listeners.forEach(fn=>fn({key:'slsLunaLibraryRefresh'}));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(calls.filter(fn=>fn==='SlsHltbLibrary').length,before+1);
+    assert.ok(writes.get('slsLunaLibraryRefreshDone'));
+  } finally { console.warn=warn; }
+});
+
