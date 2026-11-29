@@ -4953,7 +4953,9 @@
       if (upd.pending) {
         issues.push(T.issueUpdateQueued(upd.pendingTag || 'latest'));
       }
-      if (steamClient.pinned && !steamClient.match) {
+      if (steamClient.drift) {
+        issues.push(steamClient.drift);
+      } else if (steamClient.pinned && !steamClient.match) {
         issues.push(T.issueSteamDrifted(steamClient.build || '?', steamClient.pinned));
       }
       if (steamClient.pinned && steamClient.pacmanManaged && !steamClient.pacmanIgnored) {
@@ -6074,7 +6076,7 @@
       } else {
       line('Stay on the known-good build — Recommended. This is the default; nothing moves Steam unless you choose below.');
       row(button('Pin this build as known-good', () => runSteamAction({ action: 'pin' }), true,
-          Boolean(steam.pinned && steam.match && steam.updatesBlocked)),
+          Boolean(steam.pinned && steam.match)),
         button('Cancel Steam task', () => runSteamAction({ action: 'cancel' }), true, !steam.pending));
       if (!steamLatestArmed) {
         row(button('Move to Valve’s latest…', () => { steamLatestArmed = true; repaintIfOpen(); },

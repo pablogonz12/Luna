@@ -1203,6 +1203,19 @@ class SteamClientArchTestCase(unittest.TestCase):
         self.assertFalse(luna.read_steam_pin())
         self.assertFalse(luna.steam_cfg_path().exists())
 
+    def test_pin_does_not_record_if_block_write_fails(self):
+        self.this_machine()
+        (self.sls / 'SLSsteam.so').write_bytes(ELF64)
+        prior = {'clientBuild': 'old', 'client': 'steamrt64'}
+        luna.write_json_file(luna.steam_pin_path(), prior)
+        err = io.StringIO()
+        with mock.patch.object(luna, 'ensure_steam_cfg_block', side_effect=PermissionError('read-only Steam')), \
+                contextlib.redirect_stderr(err):
+            code = luna.cmd_steam(argparse.Namespace(steam_action='pin', build=None))
+        self.assertNotEqual(code, 0)
+        self.assertIn('read-only Steam', err.getvalue())
+        self.assertEqual(luna.read_steam_pin(), prior)
+
     def test_steamrt64_pin_ignores_and_preserves_ubuntu12_cache(self):
         self.this_machine()
         (self.sls / 'SLSsteam.so').write_bytes(ELF64)

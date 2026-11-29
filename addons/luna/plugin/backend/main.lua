@@ -1868,6 +1868,25 @@ local function steam_client_state()  -- What `luna steam status` reports on the 
       end
     end
     if state.drift then state.match = false end
+    if not state.drift and type(pin.slssteam) == 'table' then
+      local changed = {}
+      for _, name in ipairs({ 'SLSsteam.so', 'library-inject.so' }) do
+        local previous = tostring(pin.slssteam[name] or '')
+        local path = home .. '/.local/share/SLSsteam/' .. name
+        if previous ~= '' and exists(path) then
+          local pipe = io.popen('sha256sum -- ' .. shq(path) .. ' 2>/dev/null')
+          if pipe then
+            local digest = (pipe:read('*l') or ''):match('^(%x+)') or ''
+            pipe:close()
+            if digest ~= '' and digest ~= previous then changed[#changed + 1] = name end
+          end
+        end
+      end
+      if #changed > 0 then
+        state.drift = 'SLSsteam changed since the pin (' .. table.concat(changed, ', ')
+          .. '); re-pin after verifying: luna steam pin'
+      end
+    end
   end
   -- Queued Health-menu work (update/cache while Steam is closed).
   state.pending = ''
