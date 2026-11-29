@@ -4912,13 +4912,9 @@ def _refresh_steam_side():
                        'launch Steam once, then run: luna steam pin [--build N]'), ''
     pin = new_steam_pin(build)
     try:
-        try:
-            ensure_steam_cfg_block()
-            luna_tools_dir().mkdir(parents=True, exist_ok=True)
-            write_json_file(steam_pin_path(), pin)
-        except OSError as error:
-            print('cannot pin Steam: could not write update block or pin: %s' % error, file=sys.stderr)
-            return 1
+        luna_tools_dir().mkdir(parents=True, exist_ok=True)
+        write_json_file(steam_pin_path(), pin)
+        ensure_steam_cfg_block()
         _cache_client_packages(build)
     except (OSError, ValueError) as error:
         return False, 'Steam updated to %s, but pin/cache failed: %s' % (build, error), build
@@ -5062,9 +5058,13 @@ def cmd_steam(options):
             pin.pop('hardLock', None)
             pin['client'] = kind
             pin['core'] = steamrt64_core_hashes()
-        luna_tools_dir().mkdir(parents=True, exist_ok=True)
-        write_json_file(steam_pin_path(), pin)
-        ensure_steam_cfg_block()
+        try:
+            ensure_steam_cfg_block()
+            luna_tools_dir().mkdir(parents=True, exist_ok=True)
+            write_json_file(steam_pin_path(), pin)
+        except OSError as error:
+            print('cannot pin Steam: could not write update block or pin: %s' % error, file=sys.stderr)
+            return 1
         print('pinned Steam client %s with current SLSsteam hashes; updates blocked via steam.cfg' % build)
         return EXIT_OK
     if action == 'lock':
