@@ -1814,10 +1814,13 @@ local function steam_client_state()  -- What `luna steam status` reports on the 
   end
   local tools = update_dir
   local pin_raw = read_file(tools .. '/steam-pin.json')
+  local pin
   if pin_raw then
-    local ok, pin = pcall(json.decode, pin_raw)
-    if ok and type(pin) == 'table' then
+    local ok, decoded = pcall(json.decode, pin_raw)
+    if ok and type(decoded) == 'table' then
+      pin = decoded
       state.pinned = tostring(pin.clientBuild or '')
+      state.pinClient = tostring(pin.client or 'ubuntu12')
       state.hardLock = type(pin.hardLock) == 'table'
     end
   end
@@ -1841,6 +1844,31 @@ local function steam_client_state()  -- What `luna steam status` reports on the 
       and path_exists(tools .. '/steam-client-cache/package')
   end
   state.match = state.build ~= '' and state.pinned ~= '' and state.build == state.pinned
+  if pin and state.pinned ~= '' then
+    if state.pinClient ~= state.client then
+      state.drift = 'pin is for the ' .. state.pinClient .. ' client, but Steam selects ' .. state.client
+    elseif state.client == 'steamrt64' then
+      local changed = state.build ~= state.pinned
+      local core = type(pin.core) == 'table' and pin.core or {}
+      for _, name in ipairs({ 'steamrt64/steam', 'steamrt64/steamclient.so', 'steamrt64/steamui.so' }) do
+        local path = steam_root .. '/' .. name
+        local digest = ''
+        if exists(path) then
+          local pipe = io.popen('sha256sum -- ' .. shq(path) .. ' 2>/dev/null')
+          if pipe then
+            digest = (pipe:read('*l') or ''):match('^(%x+)') or ''
+            pipe:close()
+          end
+        end
+        if digest ~= tostring(core[name] or '') then changed = true end
+      end
+      if changed then
+        state.drift = 'Steam 64-bit client changed since the pin: ' .. state.pinned .. ' -> '
+          .. (state.build ~= '' and state.build or 'unknown') .. '; verify SLSsteam loads, then: luna steam pin'
+      end
+    end
+    if state.drift then state.match = false end
+  end
   -- Queued Health-menu work (update/cache while Steam is closed).
   state.pending = ''
   do
