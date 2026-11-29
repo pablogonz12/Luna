@@ -3,6 +3,51 @@
 Notable changes to the Luna bundle. Versions follow the `luna` add-on payload
 (the bundle version); the other add-ons keep their own versions.
 
+## 0.15.0 — 2026-11-29 — 64-bit Client support update
+
+- **Valve's 64-bit Steam client (steamrt64)**: Luna now works on it, together
+  with slsteam-moon v3.0, the first release built for it. Verified live on
+  steamrt64 build 1794536281: SLSsteam loads, the bridge attaches, all six
+  add-ons answer, `luna selftest` passes 35/35, and an SLSsteam-unlocked game
+  gets its ownership ticket and starts.
+  - Luna identifies the client the way Valve's `steam.sh` does
+    (`STEAM_FORCE_CLIENT`, `.steam-disable-steamrt64-client`, an executable
+    `steamrt64/steam`), and reports its build as
+    `client : <build> (steamrt64, 64-bit)` in `luna steam status` and the
+    Health page, instead of the stale 32-bit build left on disk.
+  - The installed SLSsteam.so's architecture is shown, with a **MISMATCH**
+    warning when it cannot load into the selected client.
+  - Lumen updates are checked before and after the installer runs: an
+    slsteam-moon built for the other architecture is refused, or rolled back
+    automatically, so a 32-bit install can no longer pull the 64-bit-only
+    v3.0 and lose its games.
+  - `luna install` and `bootstrap` keep a 64-bit client instead of rolling it
+    back to the 32-bit one. `luna steam pin|cache|recover|update` and
+    `luna refresh` refuse a 64-bit client with nothing changed. Pinning the
+    64-bit client comes in a later release, so for now it updates itself.
+- **Performance**: Presence no longer scans every process every 5 s while
+  Discord cannot publish (no Application ID, or publishing off): about 17 ms
+  and 2.6k file reads per tick on a busy desktop, which was the add-on's main
+  idle cost.
+- **Presence**: running games are classified as running, exited or unknown.
+  An unreadable or vanished process never ends a live session. Zombies and
+  reused PIDs are recognised. A six-hour ceiling stops a game you quit from
+  showing as playing forever.
+- **Compressor**: a follow-up rescan runs after a snapshot-setting change made
+  during a scan, even with the panel closed. Only one scan runs at a time, and
+  Cancel can no longer hit an unrelated process. On Ubuntu-based systems,
+  Cancel could send SIGKILL to every process the user owns (procps-ng `kill`
+  misreads `-TERM -PGID`); every group signal now uses `kill -s SIG -- -PGID`.
+- **Safety**: a timed-out Luna job is stopped only after its process identity
+  is confirmed. `luna restore` verifies the archive's gzip checksum first.
+  SteamGridDB Apply, Reset and Undo never destroy artwork they could not back
+  up. Cancelling a queued update is not reported as a failure.
+- **Tooling**: `luna status --live` is a read-only live health check, and
+  `luna verify --upstream` detects stale pinned payloads. Playtime and
+  Presence ship from their reviewed main branches. The one-liner and
+  `luna update --latest` point at the repository's current home,
+  pablogonz12/Luna.
+
 ## 0.14.19 — 2026-11-21
 
 - **Playtime across two machines**: each installation writes only its own

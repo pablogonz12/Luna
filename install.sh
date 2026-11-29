@@ -3,7 +3,7 @@
 # the slsteam-moon/Lumen/LuaTools base first, then layer SLS Luna on top.
 set -euo pipefail
 
-readonly LUNA_REPO="pgm1207/Luna"
+readonly LUNA_REPO="pablogonz12/Luna"
 # The pinned LuaTools-Moon installer commit/sha256 live in scripts/luna.py
 # (`luna bootstrap`), the single source of truth for the base installation.
 #
@@ -43,7 +43,7 @@ Usage:
   bash install.sh [options]
 
 One-liner (fresh PC):
-  curl -fsSL https://raw.githubusercontent.com/pgm1207/Luna/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/pablogonz12/Luna/main/install.sh | bash
 
 Or run `bash install.sh` from a checkout (the checkout is installed as-is
 unless a ref is asked for explicitly).

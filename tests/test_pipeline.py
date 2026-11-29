@@ -407,7 +407,7 @@ for name in ("steam.cfg", "Steam.cfg"):
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 2, output)
         self.assertIn('resume with: curl -fsSL '
-                      'https://raw.githubusercontent.com/pgm1207/Luna/main/install.sh '
+                      'https://raw.githubusercontent.com/pablogonz12/Luna/main/install.sh '
                       '| bash -s -- --no-system-packages --lumen --no-gamemode', output)
         # The temp tree install.sh deletes is never offered, and no `luna` command
         # exists yet on a fresh machine.
