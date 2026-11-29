@@ -1867,7 +1867,6 @@ local function steam_client_state()  -- What `luna steam status` reports on the 
           .. (state.build ~= '' and state.build or 'unknown') .. '; verify SLSsteam loads, then: luna steam pin'
       end
     end
-    if state.drift then state.match = false end
     if not state.drift and type(pin.slssteam) == 'table' then
       local changed = {}
       for _, name in ipairs({ 'SLSsteam.so', 'library-inject.so' }) do
@@ -1887,6 +1886,7 @@ local function steam_client_state()  -- What `luna steam status` reports on the 
           .. '); re-pin after verifying: luna steam pin'
       end
     end
+    if state.drift then state.match = false end
   end
   -- Queued Health-menu work (update/cache while Steam is closed).
   state.pending = ''

@@ -1749,6 +1749,13 @@ test('the steamrt64 pin button remains available when the update block is missin
   }
 });
 
+test('the steamrt64 pin button allows re-pinning after SLSsteam drift even when blocked',async()=>{
+  const document=fakeDom();
+  await openUpdates(document,{steamClient:{client:'steamrt64',pinned:'1791918634',match:false,
+    updatesBlocked:true,drift:'SLSsteam changed since the pin'}});
+  assert.equal(button(document,'Pin this build as known-good').disabled,false);
+});
+
 test('ubuntu12 keeps the matching pin button disabled when the block is missing',async()=>{
   const document=fakeDom();
   await openUpdates(document,{steamClient:{client:'ubuntu12',pinned:'1791918634',match:true,updatesBlocked:false}});

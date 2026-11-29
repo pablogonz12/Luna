@@ -631,9 +631,12 @@ do
   put(pin_path, json.encode({ client='steamrt64', clientBuild='1794536281',
     core={ ['steamrt64/steam']=hash(fake_steam .. '/steamrt64/steam') },
     slssteam={ ['SLSsteam.so']=hash(sls), ['library-inject.so']='' } }))
+  st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
+  assert(st.match == true and not st.drift, 'unchanged client and SLSsteam must match the pin')
   put(sls, '\127ELF\2changed')
   st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
   assert(tostring(st.drift):find('SLSsteam changed since the pin', 1, true), 'SLSsteam hash drift must be reported')
+  assert(st.match == false, 'SLSsteam drift must enable re-pinning')
   os.remove(pin_path)
   put(fake_steam .. '/.steam-disable-steamrt64-client', '')
   st = call('SlsLunaSteam', { raw = json.encode({ action = 'status' }) }).steam
