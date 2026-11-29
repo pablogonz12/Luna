@@ -214,7 +214,7 @@
 
   let lastLibraryPayload = '';
 
-  function pushLibrary(w) {
+  function pushLibrary(w, force) {
     let payload;
     try {
       const games = collectLibrary(w);
@@ -224,7 +224,7 @@
       reportAgentFailure(w, 'library inventory', error);
       return Promise.resolve(false);
     }
-    if (payload === lastLibraryPayload) return Promise.resolve(false);
+    if (!force && payload === lastLibraryPayload) return Promise.resolve(false);
     return rpc(w, 'SlsHltbLibrary', { raw: payload })
       .then(out => {
         if (out && out.success === true) {
@@ -1118,7 +1118,13 @@
     // The panel writes the sort order and artwork requests in localStorage;
     // the storage event tells this context to react right away.
     if (typeof w.addEventListener === 'function') {
-      w.addEventListener('storage', () => {
+      w.addEventListener('storage', event => {
+        if (event && event.key === 'slsLunaLibraryRefresh') {
+          pushLibrary(w, true).then(() => {
+            const storage = storageOf(w);
+            if (storage) storage.setItem('slsLunaLibraryRefreshDone', String(Date.now()) + '-' + Math.random());
+          });
+        }
         syncSortAs(w);
         handleArtworkLive(w);
       });

@@ -3289,38 +3289,37 @@ def cmd_autoupdate(options):
         _release_lock(lock_path)
 
 
-# Files under ~/.local/share/slssteam-integrations/ that make up a backup.
-# Volatile compressor state (jobs, logs, queue, status) is deliberately left
-# out: it is rebuilt on the next run. Everything here is small, local JSON.
-BACKUP_PATHS = (
-    'playtime',
-    'presence.json',
-    'hltb.json',
-    'hltb-library.json',
-    'luna.json',
-    'sgdb.json',
-    'compressor/settings.json',
-)
-
-
 def _backup_entries():
-    """(relative path, absolute path) pairs that exist right now."""
+    """All regular user data, except Syncthing conflict copies and symlinks."""
     base = data_dir()
     entries = []
-    for rel in BACKUP_PATHS:
-        path = base / rel
-        if path.is_dir():
-            for child in sorted(path.rglob('*')):
-                if child.is_file():
-                    entries.append((str(child.relative_to(base)), child))
-        elif path.is_file():
-            entries.append((rel, path))
+    if not base.exists():
+        return entries
+
+    def traversal_error(error):
+        raise error
+
+    for directory, dirs, files in os.walk(base, followlinks=False, onerror=traversal_error):
+        dirs[:] = sorted(d for d in dirs if '.sync-conflict-' not in d
+                         and not (Path(directory) / d).is_symlink())
+        for name in sorted(files):
+            path = Path(directory) / name
+            if '.sync-conflict-' not in name and not path.is_symlink() and path.is_file():
+                entries.append((str(path.relative_to(base)), path))
     return entries
 
 
 def cmd_backup(options):
     """Write one archive with the Luna user data plus a hash manifest."""
-    entries = _backup_entries()
+    if steam_running() or lumen_running():
+        print('REFUSING to back up: Steam or the Lumen sidecar is running. Close it first.')
+        return EXIT_REFUSED
+    try:
+        entries = _backup_entries()
+    except OSError as error:
+        print('REFUSING to back up: cannot read directory %s: %s'
+              % (error.filename, error.strerror), file=sys.stderr)
+        return 1
     if not entries:
         print('nothing to back up: %s holds no Luna data' % data_dir())
         return EXIT_OK
@@ -3328,9 +3327,6 @@ def cmd_backup(options):
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     archive = out_dir / ('luna-backup-%s.tar.gz' % stamp)
-    manifest = {'created': int(time.time()),
-                'createdBy': installed_version(),
-                'files': {rel: sha256(path) for rel, path in entries}}
     with tempfile.TemporaryDirectory(prefix='luna-backup-') as work:
         stage = Path(work) / 'stage'
         (stage / 'data').mkdir(parents=True)
@@ -3338,6 +3334,11 @@ def cmd_backup(options):
             dest = stage / 'data' / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, dest)
+        manifest = {'created': int(time.time()),
+                    'createdBy': installed_version(),
+                    'addonVersions': {name: entry.get('plugin_version', '')
+                                      for name, entry in load_manifest().get('addons', {}).items()},
+                    'files': {rel: sha256(stage / 'data' / rel) for rel, _ in entries}}
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         with tarfile.open(archive, 'w:gz') as tar:
             tar.add(stage / 'manifest.json', arcname='luna-backup/manifest.json')
@@ -3383,16 +3384,16 @@ def cmd_restore(options):
             return 1
         try:
             manifest = json.loads(manifest_path.read_text())
-            pinned = manifest.get('files') or {}
-        except ValueError:
+            pinned = manifest.get('files')
+        except (ValueError, AttributeError):
             print('REFUSING: the backup manifest is not valid JSON', file=sys.stderr)
             return 1
         if not isinstance(pinned, dict):
             print('REFUSING: the backup manifest has no file list', file=sys.stderr)
             return 1
-        problems, restored, skipped = [], 0, 0
+        problems, mismatches, newer, sources = [], [], [], []
         for rel in sorted(pinned):
-            if '..' in Path(rel).parts or rel.startswith('/'):
+            if not isinstance(rel, str) or not rel or '..' in Path(rel).parts or rel.startswith('/') or rel == '.':
                 problems.append('unsafe path in manifest: %r' % rel)
                 continue
             source = data_root / rel
@@ -3400,33 +3401,43 @@ def cmd_restore(options):
                 problems.append('archive is missing backed-up file: %s' % rel)
                 continue
             if sha256(source) != pinned[rel]:
-                problems.append('archived file does not match the manifest: %s' % rel)
-                continue
+                mismatches.append('hash mismatch: %s' % rel)
             dest = data_dir() / rel
-            if dest.is_file() and not options.force:
+            if dest.resolve() != data_dir().resolve() / rel:
+                problems.append('unsafe destination: %s' % rel)
+                continue
+            if dest.exists() and not dest.is_file():
+                problems.append('destination is not a regular file: %s' % rel)
+                continue
+            if any((data_dir() / parent).exists() and not (data_dir() / parent).is_dir()
+                   for parent in Path(rel).parents):
+                problems.append('destination parent is not a directory: %s' % rel)
+                continue
+            if dest.is_file() and sha256(dest) != sha256(source):
                 try:
-                    newer = dest.stat().st_mtime > source.stat().st_mtime
+                    is_newer = dest.stat().st_mtime > source.stat().st_mtime
                 except OSError:
-                    newer = False
-                if newer:
-                    print('skip   : %s (current copy is newer; re-run with --force to overwrite)' % rel)
-                    skipped += 1
-                    continue
+                    is_newer = True
+                if is_newer:
+                    newer.append('newer current file would be lost: %s' % rel)
+            sources.append((source, dest))
+        actual = {str(path.relative_to(data_root)) for path in data_root.rglob('*') if path.is_file()}
+        problems.extend('unlisted archive file: %s' % rel for rel in sorted(actual - set(pinned)))
+        if problems or ((mismatches or newer) and not options.force):
+            print('REFUSING: the backup did not validate:')
+            for problem in problems + mismatches + newer:
+                print('  - %s' % problem, file=sys.stderr)
+            if not problems:
+                print('Use --force to overwrite these files or accept hash mismatches.', file=sys.stderr)
+            return 1
+        for warning in mismatches + newer:
+            print('warning: %s (--force)' % warning)
+        for source, dest in sources:
             dest.parent.mkdir(parents=True, exist_ok=True)
             tmp = dest.with_name(dest.name + '.luna-tmp')
             shutil.copy2(source, tmp)
             os.replace(tmp, dest)
-            restored += 1
-        if problems:
-            print('REFUSING: the backup did not validate:')
-            for problem in problems:
-                print('  - %s' % problem, file=sys.stderr)
-            return 1
-    print('restored %d file(s), skipped %d newer file(s)' % (restored, skipped))
-    return EXIT_OK
-
-
-    print('restored %d file(s), skipped %d newer file(s)' % (restored, skipped))
+    print('restored %d file(s)' % len(sources))
     return EXIT_OK
 
 

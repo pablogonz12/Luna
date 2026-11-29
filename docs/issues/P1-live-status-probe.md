@@ -1,5 +1,7 @@
 # P1: report live add-on health, not just on-disk state
 
+**Shipped in 0.15.0:** `luna status --live` ([#33](https://github.com/pablogonz12/Luna/pull/33)).
+
 `status` answers "are the right files installed". It cannot answer "is the running
 client actually using them": a Lumen sidecar that survived a restart, an add-on
 that failed to register, or a bridge that loaded one add-on and skipped the other

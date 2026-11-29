@@ -2394,11 +2394,17 @@ function M.register(registry)
     marker:write(tostring(os.time()))
     marker:close()
     local temp = lumen_check_path .. '.tmp'
+    local errors = lumen_check_path .. '.stderr'
     local inner = 'now=$(date +%s); if out=$(' .. bounded(CHECK_GRACE - 10) .. shq(python_bin()) .. ' '
-      .. shq(updater_path()) .. ' lumen status --check --json 2>/dev/null); then '
+      .. shq(updater_path()) .. ' lumen status --check --json 2>' .. shq(errors) .. '); then '
       .. "printf '{\"checkedAt\":%s,\"status\":%s}' \"$now\" \"$out\" > " .. shq(temp) .. '; else '
-      .. "printf '{\"checkedAt\":%s,\"failed\":true}' \"$now\" > " .. shq(temp) .. '; fi; '
-      .. 'mv -f ' .. shq(temp) .. ' ' .. shq(lumen_check_path) .. '; rm -f ' .. shq(lumen_check_started)
+      .. shq(python_bin()) .. ' -c '
+      .. shq('import json,sys; s=open(sys.argv[2],errors="replace").read(4096).strip(); '
+        .. 'json.dump({"checkedAt":int(sys.argv[1]),"failed":True,"error":s or "Update check failed."},sys.stdout)')
+      .. ' "$now" ' .. shq(errors) .. ' > ' .. shq(temp)
+      .. ' || printf \'{"checkedAt":%s,"failed":true,"error":"Update check failed."}\' "$now" > ' .. shq(temp)
+      .. '; fi; mv -f ' .. shq(temp) .. ' ' .. shq(lumen_check_path)
+      .. '; rm -f ' .. shq(lumen_check_started) .. ' ' .. shq(errors)
     os.execute('setsid sh -c ' .. shq(inner) .. ' < /dev/null > /dev/null 2>&1 &')
     return true
   end

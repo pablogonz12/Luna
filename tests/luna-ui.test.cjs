@@ -335,7 +335,7 @@ async function until(check,label,limit,detail){
 // The panel's shelf pass is idle and the HLTB times it sorts by are loaded.
 const shelvesSettled=w=>()=>{const s=w.__SlsLunaSelftest.state();return s.hltbLoaded&&!s.shelfPending;};
 
-function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPending,rateLimitOnce,sgdbKey,edit,setEnabled,prefs,steamClient,bootPatched,host,failFns,lumenPending,lumenTooling,lumenResult,lumen,update,gate,repair,sgdbAuto,sgdbAutoPlan,sgdbHistory,sgdbHistoryError,luatools,openLuaTools,lumenCloseOverlay,lumenOpenOverlay,channels,channelsRefusal,terminalRefusal,terminalStart,discordRefusal,sgdbHistoryTimes,sgdbApplyFailure,playtimeRev,graphicsCheckedAt,graphicsGpus,graphicsGpu}={}){
+function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPending,rateLimitOnce,sgdbKey,sgdbNoMatches,edit,setEnabled,prefs,steamClient,bootPatched,host,failFns,lumenPending,lumenTooling,lumenResult,lumen,update,gate,repair,sgdbAuto,sgdbAutoPlan,sgdbHistory,sgdbHistoryError,luatools,openLuaTools,lumenCloseOverlay,lumenOpenOverlay,channels,channelsRefusal,terminalRefusal,terminalStart,discordRefusal,sgdbHistoryTimes,sgdbApplyFailure,playtimeRev,graphicsCheckedAt,graphicsGpus,graphicsGpu}={}){
   const bridgePatched = bootPatched !== false;
   const calls=[];
   const repairPlan=repair||null;
@@ -640,7 +640,7 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
       if(fn==='SlsSgdbTest')return JSON.stringify(sgdbState.apiKey
         ?{success:true}:{success:false,code:'no_key',error:'Add your SteamGridDB API key first.'});
       if(fn==='SlsSgdbSearch')return JSON.stringify({success:true,
-        games:[{id:1,name:'Hades'},{id:2,name:'Hades II'}]});
+        games:sgdbNoMatches?[]:[{id:1,name:'Hades'},{id:2,name:'Hades II'}]});
       if(fn==='SlsSgdbAssets')return JSON.stringify({success:true,total:1,assets:[
         {id:11,url:'https://cdn.example/grid1.png',thumb:'https://cdn.example/t1.png',
           width:600,height:900,style:'alternate',mime:'image/png',author:'artist1'}]});
@@ -718,6 +718,61 @@ async function openHltbPage(document,options){
   await new Promise(resolve=>setTimeout(resolve,20));
   return {w,calls,storage,overlay:document.getElementById('sls-luna-overlay')};
 }
+
+test('empty HLTB explains inventory and requests an agent refresh',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {w,storage,calls}=await openHltbPage(document,{hltb:{games:{},library:[]}});
+  assert.match(textOf(document.getElementById('sls-luna-overlay')),/Steam fills this list after the Library loads/);
+  button(document,'Refresh library').onclick();
+  assert.ok(storage.get('slsLunaLibraryRefresh'));
+  const before=calls.filter(c=>c.fn==='SlsHltbGet').length;
+  w.__emitTo('storage',{key:'slsLunaLibraryRefreshDone'});
+  await settle();
+  assert.ok(calls.filter(c=>c.fn==='SlsHltbGet').length>before);
+});
+
+test('compressor errors explain how to recover',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {w}=fakeWindow(document,{compressor:compressorFixture({
+    job:{error:'job broke'},rescan:{failed:'scan broke'}})});
+  mount(w);
+  document.getElementById('sls-luna-btn').click();
+  await settle();
+  findNode(document.getElementById('sls-luna-overlay'),
+    n=>(n.className||'').startsWith('sls-luna-tab')&&n.textContent==='Compressor').onclick();
+  await settle();
+  const text=textOf(document.getElementById('sls-luna-overlay'));
+  assert.match(text,/job broke.*Check the Log tab, then try the job again/);
+  assert.match(text,/scan broke.*press Scan library/);
+  assert.ok(button(document,'Scan library'));
+});
+
+test('failed Lumen check keeps its reason and offers a retry',async()=>{
+  const document=fakeDom();
+  const {calls}=await openUpdates(document,{host:'lumen',lumen:{check:{failed:true,error:'DNS lookup failed'}}});
+  assert.match(textOf(document.getElementById('sls-luna-overlay')),/DNS lookup failed/);
+  button(document,'Check again').onclick();
+  await settle();
+  assert.ok(calls.some(c=>c.fn==='SlsLunaLumen'&&c.payload.action==='check'));
+});
+
+test('unmatched artwork search keeps the title and explains retry',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {w,storage}=fakeWindow(document,{sgdbKey:'key',sgdbNoMatches:true});
+  storage.set('slsLunaBeta','1');
+  mount(w);
+  storage.set('slsLunaArtworkRequest',JSON.stringify({appid:1145360,name:'Hades',at:Date.now()}));
+  w.__emitStorage();
+  await settle(100);
+  const overlay=document.getElementById('sls-luna-overlay');
+  assert.match(textOf(overlay),/Edit the title and press Find game again/);
+  const input=findNode(overlay,n=>n.tagName==='INPUT'&&n.placeholder==='Find a game on SteamGridDB');
+  assert.equal(input.value,'Hades');
+  assert.ok(button(document,'Find game'));
+});
 
 function rowFor(overlay,label){
   return findNode(overlay,node=>node.className==='sls-luna-game'

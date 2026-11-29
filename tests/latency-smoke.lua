@@ -207,6 +207,7 @@ package.preload['json'] = function() return json end
 -- it is not an add-on's process spawn, so it uses the unwrapped popen and the
 -- spawn counters below only see what the backends themselves start.
 local real_popen = io.popen
+local real_execute = os.execute
 local listings = {
   [lumen .. '/sls-addons'] = { 'compressor', 'graphics', 'luna', 'playtime', 'presence', 'sgdb' },
   [steam .. '/steamapps'] = (function()
@@ -254,6 +255,7 @@ end
 -- The updater's CLI read is faked: a counted pipe that prints the three
 -- components, so the test never starts Python.
 local spawns = { popen = 0, execute = 0 }
+local run_check_process = false
 io.popen = function()
   spawns.popen = spawns.popen + 1
   local output = 'lumen        stable\nplugin       stable\nslsteam_moon beta\nfile         : '
@@ -276,6 +278,7 @@ io.popen = function()
 end
 os.execute = function(...)
   spawns.execute = spawns.execute + 1
+  if run_check_process then return real_execute(...) end
   return true
 end
 
@@ -352,6 +355,25 @@ assert(first_spawns == 1, 'the first channels read must run the CLI once')
 local _, _, again_spawns = call('SlsLunaLumen', '{"action":"channels"}')
 assert(again_spawns == 0, 'a cached channels read must not spawn again')
 assert(first:find('"slsteam_moon":"beta"', 1, true), 'the parsed channels must survive the cache')
+
+-- Exercise the real background check in the isolated test HOME, including
+-- JSON escaping in stderr and the unchanged success shape.
+write(lumen .. '/sls-luna/luna.py', 'import sys\nsys.stderr.write("DNS \\"broken\\"\\n")\nsys.exit(1)\n')
+run_check_process = true
+call('SlsLunaLumen', '{"action":"check"}')
+local check_path = lumen .. '/sls-luna/lumen-check.json'
+for _ = 1, 50 do
+  local file = io.open(check_path, 'rb')
+  if file then file:close(); break end
+  real_execute('sleep 0.1')
+end
+run_check_process = false
+local failed = assert(io.open(check_path, 'rb'), 'the check must write its result')
+local failure = json.decode(failed:read('*a')); failed:close()
+assert(failure.failed == true and failure.error == 'DNS "broken"',
+  'the check must retain and escape stderr')
+local state = json.decode(call('SlsLunaLumen', '{"action":"status"}'))
+assert(state.lumen.check.error == 'DNS "broken"', 'status must return the failure reason')
 
 -- ------------------------------------------------- playtime daily series
 local snapshot, playtime_ms = budget('SlsPlaytimeGet', 400)

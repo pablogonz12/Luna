@@ -1332,13 +1332,120 @@ class LunaTestCase(unittest.TestCase):
         _time.sleep(1.1)
         (self.data / 'presence.json').write_text('{"version":1,"owned":{"1":2}}')
         result = self.luna('restore', str(archive))
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        self.assertIn('newer', result.stdout)
+        self.assertNotEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('newer', result.stdout + result.stderr)
         self.assertIn('"owned"', (self.data / 'presence.json').read_text(),
                       'the newer copy must survive without --force')
         result = self.luna('restore', str(archive), '--force')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertNotIn('"owned"', (self.data / 'presence.json').read_text())
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read chmod 000 directories')
+    def test_backup_refuses_unreadable_directory(self):
+        blocked = self.data / 'compressor'
+        blocked.mkdir()
+        (blocked / 'state.json').write_text('state')
+        out = self.temp / 'unreadable-backup'
+        blocked.chmod(0)
+        try:
+            result = self.luna('backup', '--out', str(out))
+        finally:
+            blocked.chmod(0o700)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(str(blocked), result.stdout + result.stderr)
+        self.assertFalse(list(out.glob('*.tar.gz')))
+
+    def test_restore_preflights_destination_types(self):
+        (self.data / 'a.json').write_text('archived')
+        nested = self.data / 'z-parent' / 'child.json'
+        nested.parent.mkdir()
+        nested.write_text('archived')
+        (self.data / 'z-file.json').write_text('archived')
+        out = self.temp / 'destination-types'
+        self.assertEqual(self.luna('backup', '--out', str(out)).returncode, 0)
+        archive = next(out.glob('*.tar.gz'))
+        (self.data / 'a.json').write_text('current')
+        (self.data / 'z-file.json').unlink()
+        (self.data / 'z-file.json').mkdir()
+        nested.unlink()
+        nested.parent.rmdir()
+        nested.parent.write_text('blocking parent')
+        for force in (False, True):
+            args = ['restore', str(archive)] + (['--force'] if force else [])
+            result = self.luna(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('z-file.json', result.stdout + result.stderr)
+            self.assertIn('z-parent', result.stdout + result.stderr)
+            self.assertNotIn('Traceback', result.stderr)
+            self.assertEqual((self.data / 'a.json').read_text(), 'current')
+
+    def test_backup_complete_set_and_running_guard(self):
+        files = ['playtime/1.json', 'playtime/1.json.bak', 'playtime/1.writer.json',
+                 'playtime/1.highwater.json', 'presence.json', 'accounts.json',
+                 'hltb-library.json.bak', 'sgdb/history.json', 'compressor/state.json']
+        for rel in files + ['playtime/1.sync-conflict-123.json']:
+            path = self.data / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rel)
+        out = self.temp / 'complete'
+        for process in ('steam', 'lumen'):
+            self.assertNotEqual(self.luna('backup', '--out', str(out), running=process).returncode, 0)
+        self.assertEqual(self.luna('backup', '--out', str(out)).returncode, 0)
+        archive = next(out.glob('*.tar.gz'))
+        with tarfile.open(archive) as tar:
+            manifest = json.load(tar.extractfile('luna-backup/manifest.json'))
+            self.assertTrue(set(files).issubset(manifest['files']))
+            self.assertFalse(any('.sync-conflict-' in name for name in manifest['files']))
+            self.assertTrue(manifest['addonVersions'])
+        for rel in files:
+            (self.data / rel).write_text('changed')
+        self.assertEqual(self.luna('restore', str(archive), '--force').returncode, 0)
+        for rel in files:
+            self.assertEqual((self.data / rel).read_text(), rel)
+
+    def test_restore_hash_mismatch_is_preflight_and_forceable(self):
+        for name in ('a.json', 'z.json'):
+            (self.data / name).write_text('original ' + name)
+        out = self.temp / 'tamper-set'
+        self.assertEqual(self.luna('backup', '--out', str(out)).returncode, 0)
+        archive = next(out.glob('*.tar.gz'))
+        unpack = self.temp / 'unpack'
+        unpack.mkdir()
+        with tarfile.open(archive) as tar:
+            tar.extractall(unpack, filter='data')
+        (unpack / 'luna-backup/data/z.json').write_text('tampered')
+        with tarfile.open(archive, 'w:gz') as tar:
+            tar.add(unpack / 'luna-backup', arcname='luna-backup')
+        (self.data / 'a.json').write_text('current')
+        result = self.luna('restore', str(archive))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.data / 'a.json').read_text(), 'current')
+        result = self.luna('restore', str(archive), '--force')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('mismatch', result.stdout + result.stderr)
+        self.assertEqual((self.data / 'z.json').read_text(), 'tampered')
+
+    def test_restore_legacy_manifest_and_sidecar_guard(self):
+        (self.data / 'presence.json').write_text('legacy')
+        out = self.temp / 'legacy'
+        self.assertEqual(self.luna('backup', '--out', str(out)).returncode, 0)
+        archive = next(out.glob('*.tar.gz'))
+        unpack = self.temp / 'legacy-unpack'
+        unpack.mkdir()
+        with tarfile.open(archive) as tar:
+            tar.extractall(unpack, filter='data')
+        manifest_path = unpack / 'luna-backup/manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        del manifest['addonVersions']
+        manifest_path.write_text(json.dumps(manifest))
+        with tarfile.open(archive, 'w:gz') as tar:
+            tar.add(unpack / 'luna-backup', arcname='luna-backup')
+        (self.data / 'presence.json').write_text('current')
+        self.assertNotEqual(self.luna('restore', str(archive), '--force', running='lumen').returncode, 0)
+        self.assertEqual((self.data / 'presence.json').read_text(), 'current')
+        result = self.luna('restore', str(archive), '--force')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.data / 'presence.json').read_text(), 'legacy')
 
     def test_restore_checks_the_gzip_trailer(self):
         # A corrupt CRC in the gzip trailer: tar never reads that far, so only a
