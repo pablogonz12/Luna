@@ -307,6 +307,14 @@ local function valid_game_name(value)
     and value:find('[\r\n/]') == nil and value ~= '.' and value ~= '..'
 end
 
+local function valid_exclusion(value)
+  if valid_game_name(value) then return true end
+  return type(value) == 'string' and #value <= 4096 and value:sub(1, 1) == '/'
+    and not value:find('[\r\n\t]') and not value:find('//', 1, true)
+    and not value:match('/%.%./') and not value:match('/%.%.$')
+    and not value:match('/%./') and not value:match('/%.$') and value:sub(-1) ~= '/'
+end
+
 local function normalize_languages(raw)
   local seen, list = {}, {}
   for token in tostring(raw or ''):gmatch('[^,%s]+') do
@@ -353,7 +361,7 @@ local function read_settings()
     data.maxSizeGb = math.floor(size * 1000 + 0.5) / 1000
   end
   for _, name in ipairs(type(value.excluded) == 'table' and value.excluded or {}) do
-    if valid_game_name(name) and #data.excluded < 4096 then
+    if valid_exclusion(name) and #data.excluded < 4096 then
       data.excluded[#data.excluded + 1] = name
     end
   end
@@ -369,8 +377,12 @@ local function save_settings(data)
   write_text(TOOL_DIR .. '/visual_target', (data.assets and data.assetProfile or 'native') .. '\n')
   write_text(TOOL_DIR .. '/max_size_mib', tostring(math.floor(data.maxSizeGb * 1024 + 0.5)) .. '\n')
   write_text(TOOL_DIR .. '/keep_languages', data.keepLanguages .. '\n')
+  -- The CLI's mirror accepts names only; conservatively exclude all copies of
+  -- a path's basename there. Luna's queue uses the exact path below.
+  local names = {}
+  for _, entry in ipairs(data.excluded) do names[#names + 1] = entry:match('([^/]+)$') end
   write_text(TOOL_DIR .. '/exclude_games',
-    (#data.excluded > 0 and table.concat(data.excluded, '\n') .. '\n' or ''))
+    (#names > 0 and table.concat(names, '\n') .. '\n' or ''))
   return true
 end
 
@@ -392,7 +404,7 @@ local function build_plan(status, settings)
       plan.running = plan.running + 1
     else
       plan.pending = plan.pending + 1
-      local excluded = blocked[game.name] == true
+      local excluded = blocked[game.name] == true or blocked[game.path] == true
       local over = ceiling_bytes > 0 and size >= ceiling_bytes
       if excluded then plan.excluded = plan.excluded + 1 end
       if over then plan.overSize = plan.overSize + 1 end
@@ -429,7 +441,7 @@ local function build_queue(status, settings)
     local size = tonumber(game.size_bytes) or 0
     local path = tostring(game.path or '')
     local name = tostring(game.name or '')
-    local excluded = blocked[name] == true
+    local excluded = blocked[name] == true or blocked[path] == true
     local over = ceiling_bytes > 0 and size >= ceiling_bytes
     if not excluded and not over and path ~= '' and name ~= '' then
       local compress = settings.compress and (state == 'UNCOMPRESSED' or state == 'UPDATED')
@@ -1957,7 +1969,7 @@ function M.register(registry)
     end
     local seen = {}
     for _, name in ipairs(type(obj.excluded) == 'table' and obj.excluded or {}) do
-      if valid_game_name(name) and not seen[name] and #next_settings.excluded < 4096 then
+      if valid_exclusion(name) and not seen[name] and #next_settings.excluded < 4096 then
         seen[name] = true
         next_settings.excluded[#next_settings.excluded + 1] = name
       end

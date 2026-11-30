@@ -462,6 +462,13 @@ local planned = call(reg, 'SlsCompressorGet')
 assert(planned.plan.excluded == 1 and planned.plan.compress == 0 and planned.plan.blocked == 1,
   'the plan must hold back the excluded game')
 
+-- A path exclusion targets exactly that installed copy.
+local path_setting = call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = true, dedupe = true, maxSizeGb = 0, excluded = { '/games/A' },
+}))
+assert(path_setting.settings.excluded[1] == '/games/A', 'path exclusion was not preserved')
+assert(call(reg, 'SlsCompressorGet').plan.excluded == 1, 'path exclusion did not block its game')
+
 -- The run is game by game: the backend writes a queue and a driver, and the
 -- driver invokes the tool once per game with machine-readable lines.
 idle(reg)
