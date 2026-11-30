@@ -1130,27 +1130,29 @@
         handleArtworkLive(w);
       });
     }
-    // The backend reserves at most 20 candidates for its whole session; this
-    // loop stays sequential and stops immediately on network/rate errors.
+    // The backend caps HTTP requests across its whole session, including token
+    // retries. This loop stays sequential and stops on network/rate errors.
     let autoRunning = false;
     const autoRefresh = async () => {
       if (autoRunning || typeof w.setTimeout !== 'function') return;
       autoRunning = true;
       const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
+      let changed = false;
       try {
         for (;;) {
           const next = await rpc(w, 'SlsHltbRefreshNext');
           if (!next || !next.game) break;
           let result;
           for (let polls = 0; polls < 300; polls += 1) {
-            result = await rpc(w, 'SlsHltbFetch', { appid: next.game.appid, name: next.game.name });
+            result = await rpc(w, 'SlsHltbRefreshFetch', { appid: next.game.appid });
             if (!result || result.code !== 'pending') break;
             await wait(250);
           }
           if (!result || (!result.success && result.code !== 'no_match')) break;
+          if (!result.skipped) changed = true;
           await wait(2200);
         }
-        await refreshHltbData(w);
+        if (changed) await refreshHltbData(w);
       } catch (error) { reportAgentFailure(w, 'hltb background refresh', error); }
       finally { autoRunning = false; }
     };

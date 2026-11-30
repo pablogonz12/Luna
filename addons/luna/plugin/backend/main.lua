@@ -961,29 +961,31 @@ local function async_http()
     and type(http.start) == 'function' and type(http.poll) == 'function'
 end
 
-local function start_token(job)
-  local url, options = token_request()
+local function start_http(job, url, options, step)
+  if job.take_request and not job.take_request() then
+    return nil, 'Automatic HowLongToBeat refresh reached its session request limit.', 'budget'
+  end
   local ok, handle, err = pcall(http.start, url, options)
   if not ok or not handle then
     return nil, 'HowLongToBeat request failed: ' .. tostring(ok and err or handle), 'unavailable'
   end
-  job.step, job.handle = 'token', handle
+  job.step, job.handle = step, handle
   return true
+end
+
+local function start_token(job)
+  local url, options = token_request()
+  return start_http(job, url, options, 'token')
 end
 
 local function start_search(job)
   local url, body, options = search_request(job.name, job.token)
   options.method, options.data = 'POST', body
-  local ok, handle, err = pcall(http.start, url, options)
-  if not ok or not handle then
-    return nil, 'HowLongToBeat request failed: ' .. tostring(ok and err or handle), 'unavailable'
-  end
-  job.step, job.handle = 'search', handle
-  return true
+  return start_http(job, url, options, 'search')
 end
 
-function M.new_fetch_job(name)
-  local job = { name = name, attempt = 1, startedAt = os.time() }
+function M.new_fetch_job(name, take_request)
+  local job = { name = name, attempt = 1, startedAt = os.time(), take_request = take_request }
   local started, why, code = start_token(job)
   if not started then return nil, why, code end
   return job
@@ -2989,8 +2991,16 @@ function M.register(registry)
   -- One bounded automatic pass per backend session. Reserve each candidate
   -- before returning it so overlapping frontend contexts cannot duplicate it.
   local auto_seen, auto_count, next_rank = {}, 0, 1
+  local auto_reserved, auto_requests, auto_paused = {}, 0, false
+  local function take_auto_request()
+    if auto_paused or auto_requests >= 20 then return false end
+    auto_requests = auto_requests + 1
+    return true
+  end
   registry.SlsHltbRefreshNext = function()
-    if not async_http() or auto_count >= 20 then return reply({ success = true }) end
+    if not async_http() or auto_paused or auto_count >= 20 or auto_requests >= 20 then
+      return reply({ success = true })
+    end
     local store, library = load_store(), load_library()
     local candidates, found, now = {}, 0, os.time()
     for _, game in ipairs(library.games) do
@@ -3011,7 +3021,9 @@ function M.register(registry)
       local rank = (next_rank - 1 + offset) % 3 + 1
       local selected = candidates[rank]
       if selected then
-        auto_seen[tostring(selected.appid)] = true
+        local key = tostring(selected.appid)
+        auto_seen[key] = true
+        auto_reserved[key] = selected.name
         auto_count = auto_count + 1
         next_rank = rank % 3 + 1
         return reply({ success = true, game = selected })
@@ -3023,7 +3035,7 @@ function M.register(registry)
   -- User-triggered fetch for one game. Never runs by itself and never batches.
   -- Failures carry a `code` so a queue can tell "this game has no match"
   -- (skip and remember) from "the site is rate-limiting us" (wait and retry).
-  registry.SlsHltbFetch = function(appid, name)
+  local function fetch_hltb(appid, name, automatic)
     if not valid_appid(appid) then
       return reply({ success = false, code = 'invalid', error = 'Invalid app id.' })
     end
@@ -3038,6 +3050,14 @@ function M.register(registry)
     if job and now - job.startedAt > M.fetch_job_ttl then
       fetch_jobs[key], job = nil, nil
     end
+    -- Leave an explicit user lookup alone instead of finishing it as a
+    -- background refresh with different rules for saving the result.
+    if automatic and job and not job.take_request then
+      return reply({ success = true, skipped = true })
+    end
+    if automatic and not async_http() then
+      return reply({ success = false, code = 'unavailable', error = 'Asynchronous requests are unavailable.' })
+    end
     local rows, why, code
     if not job then
       if now - last_fetch_at < M.min_fetch_interval then
@@ -3048,7 +3068,7 @@ function M.register(registry)
       if not async_http() then
         rows, why, code = fetch_rows(name)
       else
-        job, why, code = M.new_fetch_job(name)
+        job, why, code = M.new_fetch_job(name, automatic and take_auto_request or nil)
         if not job then return reply({ success = false, code = code or 'unavailable', error = why }) end
         fetch_jobs[key] = job
       end
@@ -3063,9 +3083,13 @@ function M.register(registry)
       fetch_jobs[key] = nil
       name = job.name
     end
-    local store = load_store()
     if not rows then
       return reply({ success = false, code = code or 'unavailable', error = why })
+    end
+    local store = load_store()
+    if (automatic or (job and job.take_request)) and
+      not M.refresh_due(store.games[key], now) then
+      return reply({ success = true, skipped = true })
     end
     local row, quality = M.pick_match(rows, name)
     if not row then
@@ -3085,6 +3109,30 @@ function M.register(registry)
     local saved, serr = persist_store(store)
     if not saved then return reply({ success = false, code = 'unavailable', error = tostring(serr) }) end
     return reply({ success = true, record = record })
+  end
+
+  registry.SlsHltbFetch = function(appid, name)
+    return fetch_hltb(appid, name, false)
+  end
+
+  registry.SlsHltbRefreshFetch = function(appid)
+    if not valid_appid(appid) then
+      return reply({ success = false, code = 'invalid', error = 'Invalid app id.' })
+    end
+    local key = tostring(math.floor(tonumber(appid)))
+    local name = auto_reserved[key]
+    if not name or auto_paused then return reply({ success = true, skipped = true }) end
+    if not fetch_jobs[key] and not M.refresh_due(load_store().games[key], os.time()) then
+      auto_reserved[key] = nil
+      return reply({ success = true, skipped = true })
+    end
+    local encoded = fetch_hltb(appid, name, true)
+    local result = json.decode(encoded)
+    if result.code ~= 'pending' then
+      auto_reserved[key] = nil
+      if result.code == 'rate_limit' or result.code == 'unavailable' then auto_paused = true end
+    end
+    return encoded
   end
 
   -- Manual correction path: {appid, name?, main, extra, completionist} in hours.

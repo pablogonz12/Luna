@@ -1179,5 +1179,74 @@ do
   wire.start, wire.poll = nil, nil
 end
 
+-- Exercise reservations through the real token/search state machine using
+-- fake transport. A token retry counts as HTTP traffic too.
+do
+  local mode, requests = 'refresh-token', 0
+  wire.start = function(_, options)
+    requests = requests + 1
+    if mode == 'offline' then return nil, 'fixture offline' end
+    return { post = options.method == 'POST', query = options.method == 'POST' and
+      table.concat(json.decode(options.data).searchTerms, ' ') or nil }
+  end
+  wire.poll = function(handle)
+    if not handle.post then return true, { status = 200, body = '{"token":"abcdabcdabcdabcd"}' } end
+    if mode == 'limited' then return true, { status = 429, body = '' } end
+    if mode == 'refresh-token' then
+      mode = 'normal'
+      return true, { status = 403, body = '' }
+    end
+    return true, { status = 200, body = json.encode({ data = {
+      { game_id = 1, game_name = handle.query, comp_main = 3600 },
+    } }) }
+  end
+  local function inventory(base, count)
+    local games = {}
+    for i = 1, count do games[i] = { appid = base + i, name = 'Budget Fixture ' .. i } end
+    assert(call('SlsHltbLibrary', { raw = json.encode({ games = games }) }).success)
+  end
+  local function reserve()
+    return call('SlsHltbRefreshNext').game
+  end
+  local function fetch(game)
+    for _ = 1, 10 do
+      local result = call('SlsHltbRefreshFetch', { appid = game.appid })
+      if result.code ~= 'pending' then return result end
+    end
+    error('automatic refresh did not settle')
+  end
+  local function new_session()
+    registry = {}
+    backend.register(registry)
+    requests = 0
+  end
+  new_session()
+  inventory(550000, 24)
+  assert(fetch(reserve()).success and requests == 4, 'expired-token retry must count as four requests')
+  for _ = 1, 8 do assert(fetch(reserve()).success) end
+  assert(requests == 20 and not reserve(), 'automatic refresh must stop at the HTTP cap')
+
+  for _, failure in ipairs({ 'limited', 'offline' }) do
+    new_session()
+    mode = failure
+    inventory(551000, 3)
+    local game = reserve()
+    local result = fetch(game)
+    assert(result.code == (failure == 'limited' and 'rate_limit' or 'unavailable'))
+    assert(not reserve(), 'background work must pause for the session after a transport failure')
+    assert(read_store().games[tostring(game.appid)] == nil, 'failure must not become a no-match record')
+  end
+
+  new_session()
+  mode = 'normal'
+  inventory(552000, 1)
+  local game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending')
+  assert(call('SlsHltbPut', { raw = json.encode({ appid = game.appid, main = 2 }) }).success)
+  assert(fetch(game).skipped, 'a manual correction made in flight must win')
+  assert(read_store().games[tostring(game.appid)].main == 7200)
+  wire.start, wire.poll = nil, nil
+end
+
 print('Luna HLTB robustness OK: ' .. tostring(case_matched + case_refused) .. ' matching pairs, revalidation, '
   .. '.bak recovery, corrupt retention, atomic write, sync-conflict status/clean, health caps')
