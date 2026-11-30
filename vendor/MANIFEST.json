@@ -3,7 +3,7 @@
     "compressor": {
       "files": {
         "backend/main.lua": {
-          "sha256": "cb9d41ed6e07eaea5bb6318ee3ba1615da21ad2efbe8c97fa50505b6706103e6",
+          "sha256": "fb96dbfb4e9a55f74876073478a455f5f0814fc2b349149f85b4f23027580ab2",
           "source_path": "plugin/backend/main.lua"
         },
         "plugin.json": {
@@ -16,7 +16,7 @@
         }
       },
       "plugin_version": "0.3.2",
-      "source_commit": "f411663525a6691106f439ad85312cb503fb9309",
+      "source_commit": "f0700861db257ce6e083a0fc3beb2a9fd3bca07f",
       "source_repo": "https://github.com/pablogonz12/Luna"
     },
     "graphics": {
@@ -119,7 +119,7 @@
       "source_repo": "https://github.com/pgm1207/Luna"
     }
   },
-  "generated": "2026-11-30T13:04:24+0100",
+  "generated": "2026-11-30T13:15:49+0100",
   "shared": {
     "bridge/bridge.lua": {
       "sha256": "aeced944f64c5dc779c24ecf912bee2570760e7d5e35f90b26f9aa1042cccb2c",
