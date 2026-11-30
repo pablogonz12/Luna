@@ -73,7 +73,7 @@ available as:
 luna optiscaler preview 42 --exe=bin/Game.exe --loader=dxgi.dll
 ```
 
-**Credits:** The standalone [OptiScaler Client][client] contributors' GPLv3
+**Credits:** The standalone [OptiScaler Client][client] contributors' GPL-3.0-or-later
 `GameInstallationService.cs` at [revision `f24058f`][install-source] informed
 the workflow: select a game executable directory and inventory the loader
 and configuration there. Luna implements its own preview without copying

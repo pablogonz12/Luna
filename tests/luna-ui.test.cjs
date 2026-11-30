@@ -2076,7 +2076,7 @@ test('the Graphics beta page reports the detection read-only',async()=>{
   assert.match(text,/Decky plugin detected: decky-lsfg-vk/,'the overlapping Decky plugin must be noted');
   assert.match(text,/OptiScaler/,'the OptiScaler section must exist');
   assert.match(text,/Space Engineers 2/,'the OptiScaler Client games must be listed');
-  assert.match(text,/read side of the Luna port/,'the port must be described honestly');
+  assert.match(text,/Luna does not modify the client’s data/,'the client data must remain read-only');
   assert.match(text,/Steam root: \/home\/tester\/\.local\/share\/Steam/,'the Steam facts must be shown');
   assert.match(text,/Nothing here installs/,'the read-only promise must be stated');
 });
@@ -2108,7 +2108,8 @@ test('Graphics can preview OptiScaler target files without an install request',a
   await button.onclick();
   assert.match(textOf(overlay),/dxgi\.dll — already present: DXGI\.dll/);
   assert.match(textOf(overlay),/OptiScaler\.ini — not present/);
-  assert.equal(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').length,1);
+  assert.deepEqual(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').map(entry=>entry.payload),
+    [{appid:'42',exe:'bin/Game.exe',loader:'dxgi.dll'}]);
 });
 
 test('Graphics reads bypass the backend cache and the page says when it was checked',async()=>{
