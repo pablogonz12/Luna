@@ -677,6 +677,9 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
         return autoSnapshot(state,
           state==='running'?Math.min(sgdbAutoPolls-1,2):5);
       }
+      if(fn==='SlsLunaOptiPreview')return JSON.stringify({success:true,
+        plan:{target:'/games/Test Game/bin',files:[{name:'dxgi.dll',existing:['DXGI.dll']},
+          {name:'OptiScaler.ini',existing:[]}]}});
       if(fn==='SlsGraphicsGet')return JSON.stringify({success:true,version:'0.2.0',
         checkedAt:graphicsCheckedAt!==undefined?graphicsCheckedAt:Math.floor(Date.now()/1000)-9,
         gpu:graphicsGpu!==undefined?graphicsGpu:{in_use:'card0',primary:'card0',hybrid:false},
@@ -2092,6 +2095,21 @@ async function openGraphicsPage(document,options){
   await new Promise(resolve=>setTimeout(resolve,20));
   return Object.assign(made,{overlay:document.getElementById('sls-luna-overlay')});
 }
+
+test('Graphics can preview OptiScaler target files without an install request',async()=>{
+  const document=fakeDom();
+  const {calls,overlay}=await openGraphicsPage(document);
+  findNode(overlay,node=>node.placeholder==='Steam app ID').value='42';
+  findNode(overlay,node=>node.placeholder==='Game executable (e.g. bin/Game.exe)').value='bin/Game.exe';
+  const button=findNode(overlay,node=>node.textContent==='Preview OptiScaler install');
+  assert.ok(button);
+  const loader=findNode(overlay,node=>node.tagName==='SELECT'&&textOf(node).includes('dxgi.dll'));
+  loader.value='dxgi.dll';
+  await button.onclick();
+  assert.match(textOf(overlay),/dxgi\.dll — already present: DXGI\.dll/);
+  assert.match(textOf(overlay),/OptiScaler\.ini — not present/);
+  assert.equal(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').length,1);
+});
 
 test('Graphics reads bypass the backend cache and the page says when it was checked',async()=>{
   const document=fakeDom();

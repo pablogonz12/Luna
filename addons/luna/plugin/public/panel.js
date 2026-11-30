@@ -4666,7 +4666,54 @@
           line((entry.kind === 'client' ? 'Client: ' : 'Files: ') + entry.path);
         });
       }
-      line('Per-game OptiScaler management is planned; today Luna only reports what exists.');
+      line('Preview the core OptiScaler files for a Steam game. This does not check compatibility or install anything.');
+      const appid = document.createElement('input');
+      appid.placeholder = 'Steam app ID';
+      appid.setAttribute('aria-label', 'Steam app ID');
+      appid.inputMode = 'numeric';
+      appid.maxLength = 10;
+      const executable = document.createElement('input');
+      executable.placeholder = 'Game executable (e.g. bin/Game.exe)';
+      executable.setAttribute('aria-label', 'Game executable relative to the install folder');
+      executable.maxLength = 512;
+      const loader = document.createElement('select');
+      loader.setAttribute('aria-label', 'OptiScaler loader');
+      ['', 'dxgi.dll', 'winmm.dll', 'version.dll'].forEach(name => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name || 'Choose a loader';
+        loader.appendChild(option);
+      });
+      const preview = document.createElement('button');
+      preview.className = 'sls-luna-btn secondary';
+      preview.textContent = 'Preview OptiScaler install';
+      const result = document.createElement('div');
+      result.className = 'sls-luna-note';
+      result.setAttribute('aria-live', 'polite');
+      preview.onclick = async () => {
+        if (preview.disabled) return;
+        preview.disabled = true;
+        result.textContent = 'Checking game files…';
+        try {
+          const out = await rpc(w, 'SlsLunaOptiPreview', { raw: JSON.stringify({
+            appid: (appid.value || '').trim(), exe: (executable.value || '').trim(), loader: loader.value || '',
+          }) });
+          const plan = out && out.plan;
+          if (!plan || !Array.isArray(plan.files)) throw Error('No preview returned.');
+          result.textContent = '';
+          [plan.target, ...plan.files.map(file => file.name + (file.existing.length
+            ? ' — already present: ' + file.existing.join(', ') : ' — not present'))].forEach(text => {
+            const row = document.createElement('div');
+            row.textContent = text;
+            result.appendChild(row);
+          });
+        } catch (error) {
+          result.textContent = 'Preview unavailable: ' + errorText(error);
+        } finally {
+          preview.disabled = false;
+        }
+      };
+      body.append(appid, executable, loader, preview, result);
 
       section('OptiScaler Client (Luna port, read-only)');
       const client = report.optiscaler_client;
@@ -4687,8 +4734,7 @@
           if (game.exists === false) bits.push('path missing');
           line(game.name + ' \u00b7 ' + (bits.join(', ') || 'nothing detected'));
         });
-        line('This is the read side of the Luna port: it only reports what the client already did, without '
-          + 'touching its files. Deployment and per-game configuration come later, behind their own gate.');
+        line('OptiScaler Client records are shown for reference. Luna does not modify the client’s data.');
       }
 
       section('Steam');

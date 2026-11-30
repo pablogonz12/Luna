@@ -1,6 +1,6 @@
 # OptiScaler Client port (Luna)
 
-Status: **step 1 shipped, read-only.** This document scopes what Luna will build
+Status: **step 1 shipped; core deployment preview implemented.** This document scopes what Luna will build
 for OptiScaler management, what it deliberately will not build, and the gates
 between the steps. It is the plan the roadmap's section 3 refers to.
 
@@ -55,13 +55,36 @@ Deliberate limits: the client database is treated as a **claim** that Luna
 re-checks against the filesystem; a stale record is shown as `path missing`
 rather than as a live install.
 
-## Step 2 - deployment engine (planned)
+## Step 2 - deployment engine (preview implemented)
 
 Goal: install, update and remove OptiScaler for a single game from Luna, with
 the guarantees the roadmap already promises everywhere else (preview, backup,
 rollback, operation log).
 
-Preconditions before any code:
+The **Graphics** beta page can preview a core install. Enter a Steam app ID,
+an executable path relative to the game (for example `bin/Game.exe`), and
+the loader you chose using OptiScaler's documentation. Luna resolves the game
+through Steam's manifests and shows the loader and `OptiScaler.ini` paths, including
+case-insensitive collisions. It makes no changes and does not select or verify a
+release, infer compatibility, or inventory optional dependencies. The same check is
+available as:
+
+```sh
+luna optiscaler preview 42 --exe=bin/Game.exe --loader=dxgi.dll
+```
+
+**Credits:** The standalone [OptiScaler Client][client] contributors' GPLv3
+`GameInstallationService.cs` at [revision `f24058f`][install-source] informed
+the workflow: select a game executable directory and inventory the loader
+and configuration there. Luna implements its own preview without copying
+Client source, binaries, or assets. Graphics middleware and loader
+documentation are provided by the separate [OptiScaler project][optiscaler].
+
+[client]: https://github.com/Optiscaler-Client/Optiscaler-Client
+[install-source]: https://github.com/Optiscaler-Client/Optiscaler-Client/blob/f24058f6d0ad7dc9cf88d5fec426a8f8c98fc20f/Services/GameInstallationService.cs
+[optiscaler]: https://github.com/optiscaler/OptiScaler
+
+Preconditions before enabling writes:
 
 1. Choose the payload source. Options: the official OptiScaler releases (with
    integrity verification where published), or the client's already-downloaded
