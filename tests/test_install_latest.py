@@ -47,9 +47,17 @@ class Server:
                     self.send_response(500)
                     self.end_headers()
                 else:
-                    self.send_response(302)
-                    self.send_header('Location', 'http://127.0.0.1:%d%s' % (outer.port, web))
-                    self.end_headers()
+                    # web: one redirect target, or a dict of path -> target for
+                    # a chain. A path with no redirect is the final page.
+                    hops = web if isinstance(web, dict) else {'/web/o/r/releases/latest': web}
+                    if self.path in hops:
+                        self.send_response(302)
+                        self.send_header('Location', 'http://127.0.0.1:%d%s' % (outer.port, hops[self.path]))
+                        self.end_headers()
+                    else:
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b'<html></html>')
 
         self.httpd = http.server.HTTPServer(('127.0.0.1', 0), Handler)
         self.port = self.httpd.server_address[1]
@@ -85,6 +93,11 @@ class LatestReleaseTagTest(unittest.TestCase):
     def test_rate_limited_api_falls_back_to_the_web_redirect(self):
         self.assertEqual(self.run_lookup((403, '{"message": "API rate limit exceeded"}'),
                                          '/web/o/r/releases/tag/v0.15.1'), (0, 'v0.15.1'))
+
+    def test_renamed_repository_redirect_chain_is_followed(self):
+        chain = {'/web/o/r/releases/latest': '/web/o/new/releases/latest',
+                 '/web/o/new/releases/latest': '/web/o/new/releases/tag/v2.0.0'}
+        self.assertEqual(self.run_lookup((403, '{}'), chain), (0, 'v2.0.0'))
 
     def test_no_published_release_is_status_1(self):
         self.assertEqual(self.run_lookup((404, '{}'), '/web/o/r/releases'), (1, ''))

@@ -43,7 +43,9 @@ except Exception:
   fi
   # The API failed (403 when the anonymous rate limit is spent) or gave no tag:
   # ask the web redirect instead.
-  location="$(curl -fsS -o /dev/null -w '%{redirect_url}' --connect-timeout 3 --max-time 8 \
+  # Follow every hop: a renamed repository first redirects to the new name's
+  # /releases/latest, and only then to /releases/tag/<tag>.
+  location="$(curl -fsSL --max-redirs 5 -o /dev/null -w '%{url_effective}' --connect-timeout 3 --max-time 8 \
     "${WEB_BASE}/${LUNA_REPO}/releases/latest" 2>/dev/null)" || return 2
   case "$location" in
     */releases/tag/*)
