@@ -1107,14 +1107,14 @@
       // (5 min) pays for it while the menu stays closed.
       beats += 1;
       if (beats % 10 !== 0) return;
-      pushLibrary(w);
+      pushLibrary(w).then(autoRefresh);
       refreshHltbData(w)
         .then(() => safeHook(w, 'sort sync', () => syncSortAs(w)))
         .catch(error => reportAgentFailure(w, 'hltb refresh', error));
     };
     // 30 s liveness beat; the expensive work inside it is throttled above.
     if (typeof w.setInterval === 'function') w.setInterval(beat, 30000);
-    if (typeof w.setTimeout === 'function') w.setTimeout(() => pushLibrary(w), 60000);
+    if (typeof w.setTimeout === 'function') w.setTimeout(() => pushLibrary(w).then(autoRefresh), 60000);
     // The panel writes the sort order and artwork requests in localStorage;
     // the storage event tells this context to react right away.
     if (typeof w.addEventListener === 'function') {
@@ -1123,6 +1123,7 @@
           pushLibrary(w, true).then(() => {
             const storage = storageOf(w);
             if (storage) storage.setItem('slsLunaLibraryRefreshDone', String(Date.now()) + '-' + Math.random());
+            autoRefresh();
           });
         }
         syncSortAs(w);
@@ -1131,8 +1132,10 @@
     }
     // The backend reserves at most 20 candidates for its whole session; this
     // loop stays sequential and stops immediately on network/rate errors.
+    let autoRunning = false;
     const autoRefresh = async () => {
-      if (typeof w.setTimeout !== 'function') return;
+      if (autoRunning || typeof w.setTimeout !== 'function') return;
+      autoRunning = true;
       const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
       try {
         for (;;) {
@@ -1149,6 +1152,7 @@
         }
         await refreshHltbData(w);
       } catch (error) { reportAgentFailure(w, 'hltb background refresh', error); }
+      finally { autoRunning = false; }
     };
     pushLibrary(w).then(autoRefresh);
     refreshHltbData(w)
