@@ -393,7 +393,7 @@
 
   function hltbSecondsFor(appid) {
     const record = hltbRecords[String(appid)];
-    if (!record || record.match === 'none') return null;
+    if (!record || record.match === 'none' || record.match === 'uncertain' || record.needsReview) return null;
     const main = Number(record.main) || 0;
     const fallback = Number(record.all) || Number(record.extra) || 0;
     const value = main || fallback;
@@ -1129,7 +1129,28 @@
         handleArtworkLive(w);
       });
     }
-    pushLibrary(w);
+    // The backend reserves at most 20 candidates for its whole session; this
+    // loop stays sequential and stops immediately on network/rate errors.
+    const autoRefresh = async () => {
+      if (typeof w.setTimeout !== 'function') return;
+      const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
+      try {
+        for (;;) {
+          const next = await rpc(w, 'SlsHltbRefreshNext');
+          if (!next || !next.game) break;
+          let result;
+          for (let polls = 0; polls < 300; polls += 1) {
+            result = await rpc(w, 'SlsHltbFetch', { appid: next.game.appid, name: next.game.name });
+            if (!result || result.code !== 'pending') break;
+            await wait(250);
+          }
+          if (!result || (!result.success && result.code !== 'no_match')) break;
+          await wait(2200);
+        }
+        await refreshHltbData(w);
+      } catch (error) { reportAgentFailure(w, 'hltb background refresh', error); }
+    };
+    pushLibrary(w).then(autoRefresh);
     refreshHltbData(w)
       .then(() => safeHook(w, 'sort sync', () => syncSortAs(w)))
       .catch(error => reportAgentFailure(w, 'hltb refresh', error));

@@ -254,6 +254,27 @@ assert(backend.normalize('The Witcher 3') == 'witcher 3', 'a leading article is 
 assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
 assert(backend.normalize('') == '')
 
+assert(select(2, backend.name_score('Test', 'Test Drive Unlimited')) == 'weak',
+  'short generic titles must not accept a subtitle')
+assert(select(2, backend.name_score('Launcher', 'Launcher Deluxe')) == 'weak',
+  'generic titles must compare normalized names before stripping editions')
+do
+  local store = { games = { ['1'] = { name = 'Test Drive Unlimited', match = 'strong' } } }
+  backend.revalidate_store(store, { games = { { appid = 1, name = 'Test' } } })
+  assert(store.games['1'].match == 'uncertain', 'weak cached matches must be uncertain')
+end
+do
+  local day = 86400
+  local now = 100 * day
+  assert(backend.refresh_due(nil, now), 'new games should be fetched')
+  assert(not backend.refresh_due({ match = 'none', fetchedAt = now - day / 2, retryCount = 1 }, now),
+    'unmatched games must back off')
+  assert(backend.refresh_due({ match = 'none', fetchedAt = now - day, retryCount = 1 }, now))
+  assert(not backend.refresh_due({ match = 'none', fetchedAt = now - day, retryCount = 2 }, now))
+  assert(backend.refresh_due({ match = 'exact', fetchedAt = now - 31 * day }, now))
+  assert(not backend.refresh_due({ match = 'manual', fetchedAt = 1 }, now))
+end
+
 local score, quality = backend.name_score('Hades', 'Hades')
 assert(score == 1 and quality == 'exact')
 score, quality = backend.name_score('Hades', 'Hades II')
@@ -262,8 +283,8 @@ score, quality = backend.name_score('The Witcher 3', 'The Witcher 3: Wild Hunt')
 assert(quality == 'strong')
 local weak, weak_quality = backend.name_score('Hades', 'Saint Seiya: The Hades')
 assert(weak_quality == 'weak' and weak < 0.6, 'a token coincidence must stay below the trust floor')
-assert(backend.pick_match({ { game_name = 'Saint Seiya: The Hades' } }, 'Hades') == nil,
-  'a shared common word must not be stored')
+assert(select(2, backend.pick_match({ { game_name = 'Saint Seiya: The Hades' } }, 'Hades')) == 'uncertain',
+  'a weak match must be stored as uncertain')
 assert(backend.pick_match({ { game_name = 'Hades II' }, { game_name = 'Hades' } }, 'Hades').game_name == 'Hades',
   'the exact title must win')
 assert(backend.pick_match({ { game_name = 'Orion Drift' } }, 'Hades') == nil,
@@ -303,7 +324,7 @@ local MATCH_CASES = {
   { 'God of War', 'God of War (2018)', true },
   { 'Pokémon Legends: Arceus', 'Pokemon Legends Arceus', true },
   { 'NieR:Automata', 'Nier: Automata', true },
-  { 'LISA', 'LISA: The Painful', true },
+  { 'LISA', 'LISA: The Painful', false },
   { 'DuckMan', 'Duckman: The Graphic Adventures of a Private Dick', true },
   { 'Celeste', 'Celeste', true },
   -- sequels: the base game must never take its sequel's times, and vice versa
@@ -358,8 +379,9 @@ for _, case in ipairs(MATCH_CASES) do
   assert(confident == case[3], string.format(
     'matching table: "%s" vs "%s" expected %s, got %s (%s)',
     case[1], case[2], case[3] and 'match' or 'no match', tostring(value), tostring(kind)))
-  local row = backend.pick_match({ { game_name = case[2] } }, case[1])
-  assert((row ~= nil) == case[3], 'pick_match disagrees with name_score for: ' .. case[2])
+  local row, match_quality = backend.pick_match({ { game_name = case[2] } }, case[1])
+  assert((row ~= nil and match_quality ~= 'uncertain') == case[3],
+    'pick_match disagrees with name_score for: ' .. case[2])
   if case[3] then case_matched = case_matched + 1 else case_refused = case_refused + 1 end
 end
 assert(#MATCH_CASES >= 40, 'the matching table needs at least 40 real-world pairs')

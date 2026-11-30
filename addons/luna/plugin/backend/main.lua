@@ -10,7 +10,7 @@
 local fs = require('fs')
 local json = require('json')
 local M = {}
-local VERSION = '0.15.1'
+local VERSION = '0.15.2'
 local home = os.getenv('HOME') or ''
 -- OPTIONAL third-party host (Lumen). This is the only place in this backend
 -- that names a path under Lumen: every other read goes through
@@ -404,7 +404,7 @@ end
 -- a confident match `needsReview`/`stale` and leaves them in place, so a fetch
 -- replaces them with a fresh answer. The marker keeps that pass off the cached
 -- page-load path: a matching rev means the store was already reviewed.
-local SCORER_VERSION = 2
+local SCORER_VERSION = 3
 local scorer_path = data_dir .. '/hltb-scorer.json'
 
 local function review_count(store)
@@ -676,6 +676,12 @@ end
 -- pick_match refuses them. Editions of the same game (Remastered, Definitive,
 -- GOTY, Director's Cut) are stripped and still match.
 function M.name_score(query, name)
+  local normalized_query, normalized_name = M.normalize(query), M.normalize(name)
+  local generic = { test = true, demo = true, game = true, beta = true, launcher = true }
+  if #normalized_query <= 4 or generic[normalized_query] then
+    if normalized_query == normalized_name and normalized_query ~= '' then return 1, 'exact' end
+    return normalized_name:sub(1, #normalized_query + 1) == normalized_query .. ' ' and 0.35 or 0, 'weak'
+  end
   local q = core_tokens(query)
   local c = core_tokens(name)
   if #q == 0 or #c == 0 then return nil end
@@ -751,10 +757,14 @@ end
 -- "no confident match" instead of the best weak guess.
 function M.pick_match(rows, query)
   local best, best_score, best_quality, best_exact, best_year
+  local fallback, fallback_score
   local wanted = query_year(query)
   for _, row in ipairs(rows or {}) do
     if type(row) == 'table' then
       local score, quality = M.name_score(query, row.game_name or row.name)
+      if score and score > 0 and quality == 'weak' and (not fallback_score or score > fallback_score) then
+        fallback, fallback_score = row, score
+      end
       if score and quality ~= 'weak' and score >= MATCH_FLOOR then
         local exact = quality == 'exact'
         local year = row_year(row)
@@ -774,7 +784,10 @@ function M.pick_match(rows, query)
       end
     end
   end
-  if best == nil then return nil end
+  if best == nil then
+    if fallback then return fallback, 'uncertain', fallback_score end
+    return nil
+  end
   return best, best_quality, best_score
 end
 
@@ -811,7 +824,8 @@ function M.revalidate_store(store, library, now)
           end
           if record.match ~= quality then record.match = quality; changed = true end
         else
-          if not record.needsReview or not record.stale then changed = true end
+          if not record.needsReview or not record.stale or record.match ~= 'uncertain' then changed = true end
+          record.match = 'uncertain'
           record.needsReview = true
           record.stale = true
           record.staleReason = 'the stored title no longer matches "' .. title .. '"'
@@ -1014,6 +1028,7 @@ function M.record_from_row(row, quality, now)
     id = number(row.game_id),
     name = tostring(row.game_name or ''),
     match = quality or 'strong',
+    needsReview = quality == 'uncertain' or nil,
     main = number(row.comp_main),
     extra = number(row.comp_plus),
     completionist = number(row.comp_100),
@@ -1033,6 +1048,20 @@ local function record_no_match(name, now)
     source = 'hltb-search',
     fetchedAt = now or os.time(),
   }
+end
+
+-- Failed title searches are retried progressively less often, but network
+-- errors do not count as a failed match. Manual edits are never overwritten.
+function M.refresh_due(record, now)
+  if not record then return true end
+  if record.match == 'manual' or record.source == 'manual' then return false end
+  local age = now - (tonumber(record.fetchedAt) or 0)
+  if record.match == 'none' then
+    local delays = { 1, 3, 7, 30 }
+    local count = math.max(1, math.floor(tonumber(record.retryCount) or 1))
+    return age >= delays[math.min(count, #delays)] * 86400
+  end
+  return age >= 30 * 86400
 end
 
 -- Manual override: hours in, seconds stored. Zero clears a bucket.
@@ -2957,6 +2986,28 @@ function M.register(registry)
     return reply({ success = true, count = #games, skipped = skipped })
   end
 
+  -- One bounded automatic pass per backend session. Reserve each candidate
+  -- before returning it so overlapping frontend contexts cannot duplicate it.
+  local auto_seen, auto_count = {}, 0
+  registry.SlsHltbRefreshNext = function()
+    if not async_http() or auto_count >= 20 then return reply({ success = true }) end
+    local store, library = load_store(), load_library()
+    local selected, priority
+    for _, game in ipairs(library.games) do
+      local key = tostring(game.appid)
+      local record = store.games[key]
+      if not auto_seen[key] and M.refresh_due(record, os.time()) then
+        local rank = not record and 1 or (record.match == 'none' and 3 or 2)
+        if not priority or rank < priority then selected, priority = game, rank end
+      end
+    end
+    if selected then
+      auto_seen[tostring(selected.appid)] = true
+      auto_count = auto_count + 1
+    end
+    return reply({ success = true, game = selected })
+  end
+
   -- User-triggered fetch for one game. Never runs by itself and never batches.
   -- Failures carry a `code` so a queue can tell "this game has no match"
   -- (skip and remember) from "the site is rate-limiting us" (wait and retry).
@@ -3008,7 +3059,10 @@ function M.register(registry)
     if not row then
       -- Remember the refusal so the game stops counting as "missing" and the
       -- queue does not retry it on every run.
+      local previous = store.games[key]
       store.games[key] = record_no_match(name, now)
+      store.games[key].retryCount = previous and previous.match == 'none'
+        and (tonumber(previous.retryCount) or 1) + 1 or 1
       local saved, serr = persist_store(store)
       if not saved then return reply({ success = false, code = 'unavailable', error = tostring(serr) }) end
       return reply({ success = false, code = 'no_match',
