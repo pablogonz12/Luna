@@ -1145,5 +1145,39 @@ do
   assert(record and record.main == 79200, 'the changed reply must carry the second write (main = 22 h)')
 end
 
+-- Reserving work must not contact the site or starve backoff-eligible games
+-- behind a large queue of games with no cache.
+do
+  local inventory = {}
+  for i = 1, 24 do
+    inventory[i] = { appid = 543000 + i, name = 'Fixture Game ' .. i }
+  end
+  local stale = { appid = 543100, name = 'Stale Fixture' }
+  local retry = { appid = 543101, name = 'Unmatched Fixture' }
+  inventory[#inventory + 1] = stale
+  inventory[#inventory + 1] = retry
+  local records = { version = 1, games = {
+    [tostring(stale.appid)] = { name = stale.name, match = 'exact', fetchedAt = os.time() - 40 * 86400 },
+    [tostring(retry.appid)] = { name = retry.name, match = 'none', fetchedAt = os.time() - 2 * 86400 },
+  } }
+  write_store_file(store_path, records)
+  touch(store_path)
+  wire.start = function() error('reserving a candidate must not send a request') end
+  wire.poll = function() error('reserving a candidate must not poll a request') end
+  local saved = call('SlsHltbLibrary', { raw = json.encode({ games = inventory }) })
+  assert(saved.success, saved.error)
+  local seen = {}
+  for i = 1, 20 do
+    local game = call('SlsHltbRefreshNext').game
+    assert(game and not seen[game.appid], 'each reservation should be distinct')
+    seen[game.appid] = true
+    if i == 3 then
+      assert(seen[stale.appid] and seen[retry.appid], 'new games must not starve stale or unmatched games')
+    end
+  end
+  assert(not call('SlsHltbRefreshNext').game, 'automatic reservation cap must hold for the session')
+  wire.start, wire.poll = nil, nil
+end
+
 print('Luna HLTB robustness OK: ' .. tostring(case_matched + case_refused) .. ' matching pairs, revalidation, '
   .. '.bak recovery, corrupt retention, atomic write, sync-conflict status/clean, health caps')

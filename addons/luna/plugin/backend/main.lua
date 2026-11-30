@@ -2988,24 +2988,36 @@ function M.register(registry)
 
   -- One bounded automatic pass per backend session. Reserve each candidate
   -- before returning it so overlapping frontend contexts cannot duplicate it.
-  local auto_seen, auto_count = {}, 0
+  local auto_seen, auto_count, next_rank = {}, 0, 1
   registry.SlsHltbRefreshNext = function()
     if not async_http() or auto_count >= 20 then return reply({ success = true }) end
     local store, library = load_store(), load_library()
-    local selected, priority
+    local candidates, found, now = {}, 0, os.time()
     for _, game in ipairs(library.games) do
       local key = tostring(game.appid)
       local record = store.games[key]
-      if not auto_seen[key] and M.refresh_due(record, os.time()) then
+      if not auto_seen[key] then
         local rank = not record and 1 or (record.match == 'none' and 3 or 2)
-        if not priority or rank < priority then selected, priority = game, rank end
+        if not candidates[rank] and M.refresh_due(record, now) then
+          candidates[rank] = game
+          found = found + 1
+          if found == 3 then break end
+        end
       end
     end
-    if selected then
-      auto_seen[tostring(selected.appid)] = true
-      auto_count = auto_count + 1
+    -- Round-robin between missing, stale and unmatched. If a category is
+    -- empty, its share goes to the other categories rather than wasting work.
+    for offset = 0, 2 do
+      local rank = (next_rank - 1 + offset) % 3 + 1
+      local selected = candidates[rank]
+      if selected then
+        auto_seen[tostring(selected.appid)] = true
+        auto_count = auto_count + 1
+        next_rank = rank % 3 + 1
+        return reply({ success = true, game = selected })
+      end
     end
-    return reply({ success = true, game = selected })
+    return reply({ success = true })
   end
 
   -- User-triggered fetch for one game. Never runs by itself and never batches.
