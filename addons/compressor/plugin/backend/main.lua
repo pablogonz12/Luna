@@ -2095,6 +2095,11 @@ function M.register(registry)
       if not settings.dedupe then
         return response({success = false, error = 'Nothing is enabled: turn on compression or deduplication first'})
       end
+      -- The upstream whole-library dedupe command does not honour exclusions.
+      -- Refuse rather than touch a game the user explicitly excluded.
+      if #settings.excluded > 0 then
+        return response({success = false, error = 'Dedupe-only cannot safely honour exclusions. Enable compression or remove the exclusions before running.'})
+      end
       -- Dedupe-only has no per-game command; the tool's library pass is the
       -- maintenance path and the queue does not apply.
       local pid = spawn(tool, 'run', '--dedupe')

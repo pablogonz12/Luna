@@ -501,6 +501,12 @@ assert(call(reg, 'SlsCompressorGet').settings.runOrder == 'largest', 'the run or
 
 -- Dedupe-only mode keeps the tool's library pass, not the queue.
 assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = { 'A' },
+})).success, 'dedupe-only exclusion settings refused')
+local unsafe_dedupe = call(reg, 'SlsCompressorRun', json.encode({action = 'run'}))
+assert(not unsafe_dedupe.success and tostring(unsafe_dedupe.error):find('exclusion', 1, true),
+  'dedupe-only must not run a whole-library pass with exclusions')
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
   compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
 })).success, 'dedupe-only settings refused')
 assert(call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success, 'dedupe-only run refused')

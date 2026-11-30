@@ -2129,7 +2129,7 @@
       const settings = (compressor && compressor.settings) || {};
       const target = settings.compress && settings.dedupe ? 'ZSTD compression + deduplication'
         : settings.compress ? 'ZSTD compression (deduplication stays for a later pass)'
-        : 'a whole-library deduplication pass (the exclude list does not apply to this mode)';
+        : 'a whole-library deduplication pass (unavailable while exclusions are set)';
       const count = settings.compress && settings.dedupe
         ? (Number(plan.compress || 0) + Number(plan.dedupe || 0))
         : settings.compress ? Number(plan.compress || 0) : 0;
