@@ -469,6 +469,30 @@ local path_setting = call(reg, 'SlsCompressorPutSettings', json.encode({
 assert(path_setting.settings.excluded[1] == '/games/A', 'path exclusion was not preserved')
 assert(call(reg, 'SlsCompressorGet').plan.excluded == 1, 'path exclusion did not block its game')
 
+-- A one-run size override must not persist or override exclusions.
+local scan_file = home .. '/.local/share/slssteam-integrations/compressor/status.json'
+local original_scan = assert(read(scan_file))
+do
+  local scan = json.decode(original_scan)
+  scan.games[1].size_bytes = 2 * 1024 * 1024 * 1024
+  local file = assert(io.open(scan_file, 'wb')); file:write(json.encode(scan)); file:close()
+end
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = true, dedupe = true, maxSizeGb = 1, excluded = {},
+})).success)
+assert(not call(reg, 'SlsCompressorRun', json.encode({ action = 'run' })).success,
+  'large game should be held back without override')
+local large = call(reg, 'SlsCompressorRun', json.encode({ action = 'run', includeLarge = true }))
+assert(large.success and large.job.queue == 1, 'one-run size override did not queue the game')
+wait_for(reg, function(state) return state.queue and state.queue.finished end, 20)
+assert(call(reg, 'SlsCompressorGet').settings.maxSizeGb == 1, 'override changed the saved limit')
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = true, dedupe = true, maxSizeGb = 1, excluded = { '/games/A' },
+})).success)
+assert(not call(reg, 'SlsCompressorRun', json.encode({ action = 'run', includeLarge = true })).success,
+  'size override must not bypass exclusions')
+do local file = assert(io.open(scan_file, 'wb')); file:write(original_scan); file:close() end
+
 -- The run is game by game: the backend writes a queue and a driver, and the
 -- driver invokes the tool once per game with machine-readable lines.
 idle(reg)

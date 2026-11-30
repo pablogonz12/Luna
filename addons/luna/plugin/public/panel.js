@@ -2057,13 +2057,13 @@
       } catch (error) { showError(body, error); }
     }
 
-    async function startJob(body, action) {
+    async function startJob(body, action, includeLarge) {
       confirmAction = null;
       cancelArmed = false;
       pendingAction = { action: action, at: Date.now() / 1000 };
       paint();
       try {
-        await rpc(w, 'SlsCompressorRun', { raw: JSON.stringify({ action: action }) });
+        await rpc(w, 'SlsCompressorRun', { raw: JSON.stringify({ action: action, includeLarge: includeLarge === true }) });
         startJobPolling();
         await refresh();
       } catch (error) {
@@ -2166,6 +2166,17 @@
         if (!compressor || compressor.rescan || (compressor.job && compressor.job.running)) return;
         startJob(body, 'run');
       };
+      if (settingsForLargeRun()) {
+        const large = document.createElement('button');
+        large.className = 'sls-luna-btn secondary';
+        large.textContent = 'Include large games for this run';
+        large.disabled = start.disabled;
+        large.onclick = () => {
+          if (!compressor || compressor.rescan || (compressor.job && compressor.job.running)) return;
+          startJob(body, 'run', true);
+        };
+        row.appendChild(large);
+      }
       const back = document.createElement('button');
       back.className = 'sls-luna-btn secondary';
       back.textContent = 'Back';
@@ -2173,6 +2184,12 @@
       row.append(start, back);
       box.append(title, detail, row);
       return box;
+    }
+
+    function settingsForLargeRun() {
+      const settings = (compressor && compressor.settings) || {};
+      return settings.compress && Number(settings.maxSizeGb) > 0
+        && Number((compressor.plan || {}).overSize) > 0;
     }
 
     // What the tool last printed, turned into position and, when the line
@@ -2381,6 +2398,18 @@
         + (ceilingGb > 0 ? ', only games under ' + ceilingGb + ' GB' : ', no size ceiling')
         + '. Pending counts come from the last scan.';
       body.appendChild(filters);
+      if (ceilingGb > 0 && Number(plan.overSize) > 0 && settings.compress) {
+        const limit = document.createElement('p');
+        limit.className = 'sls-luna-note';
+        limit.textContent = Number(plan.overSize) + ' games over the ' + ceilingGb
+          + ' GB limit would be skipped. ';
+        const link = document.createElement('button');
+        link.className = 'sls-luna-btn secondary';
+        link.textContent = 'Change size limit';
+        link.onclick = () => { compressorTab = 'settings'; paint(); };
+        limit.appendChild(link);
+        body.appendChild(limit);
+      }
 
       const scanLine = document.createElement('p');
       scanLine.className = 'sls-luna-note';

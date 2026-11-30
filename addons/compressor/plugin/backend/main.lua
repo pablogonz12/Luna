@@ -2110,7 +2110,7 @@ function M.register(registry)
       -- The upstream whole-library dedupe command does not honour exclusions.
       -- Refuse rather than touch a game the user explicitly excluded.
       if #settings.excluded > 0 then
-        return response({success = false, error = 'Dedupe-only cannot safely honour exclusions. Enable compression or remove the exclusions before running.'})
+        return response({success = false, error = 'Dedupe-only cannot safely honour exclusions. Temporarily clear exclusions, or enable compression (which deduplicates each queued game).'})
       end
       -- Dedupe-only has no per-game command; the tool's library pass is the
       -- maintenance path and the queue does not apply.
@@ -2127,7 +2127,13 @@ function M.register(registry)
     if not status then
       return response({success = false, error = 'Scan the library first so the queue can be built'})
     end
-    local queue = build_queue(status, settings)
+    local run_settings = settings
+    if obj.includeLarge == true then
+      run_settings = {}
+      for key, value in pairs(settings) do run_settings[key] = value end
+      run_settings.maxSizeGb = 0
+    end
+    local queue = build_queue(status, run_settings)
     if #queue == 0 then
       return response({success = false, error = 'Nothing to do with the current settings'})
     end
