@@ -12,6 +12,10 @@ readonly LUNA_REPO="pablogonz12/Luna"
 # LUNA_REF=main takes the tip; LUNA_REF=<tag|sha> pins one. LUNA_API overrides
 # the API base (offline hosts, tests).
 readonly API_BASE="${LUNA_API:-https://api.github.com}"
+# The web page /releases/latest redirects to /releases/tag/<tag>. It is not
+# subject to the API's 60-requests-an-hour limit for anonymous clients, so it
+# answers when the API returns 403. LUNA_WEB overrides it (tests).
+readonly WEB_BASE="${LUNA_WEB:-https://github.com}"
 
 api_get() {
   # Short, bounded: a slow or blocked API must not stall the one-liner.
@@ -19,20 +23,38 @@ api_get() {
     -H 'Accept: application/vnd.github+json' "$@"
 }
 
-# The newest published release tag, or nothing when the API is unreachable or
-# the repository has no release yet.
+# The newest published release tag. Returns 0 and prints the tag; 1 when the
+# repository has no published release; 2 when GitHub could not be asked (both
+# the API and the web redirect failed, e.g. offline or rate limited).
 latest_release_tag() {
-  local body tag
-  command -v python3 >/dev/null 2>&1 || return 1
-  body="$(api_get "${API_BASE}/repos/${LUNA_REPO}/releases/latest" 2>/dev/null)" || return 1
-  [[ -n "$body" ]] || return 1
-  tag="$(printf '%s' "$body" | python3 -c 'import json,sys
+  local body tag location
+  if command -v python3 >/dev/null 2>&1 \
+     && body="$(api_get "${API_BASE}/repos/${LUNA_REPO}/releases/latest" 2>/dev/null)" \
+     && [[ -n "$body" ]]; then
+    tag="$(printf '%s' "$body" | python3 -c 'import json,sys
 try:
     print(json.load(sys.stdin).get("tag_name") or "")
 except Exception:
     pass' 2>/dev/null)" || true
-  [[ "$tag" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || return 1
-  printf '%s' "$tag"
+    if [[ "$tag" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+      printf '%s' "$tag"
+      return 0
+    fi
+  fi
+  # The API failed (403 when the anonymous rate limit is spent) or gave no tag:
+  # ask the web redirect instead.
+  # Follow every hop: a renamed repository first redirects to the new name's
+  # /releases/latest, and only then to /releases/tag/<tag>.
+  location="$(curl -fsSL --max-redirs 5 -o /dev/null -w '%{url_effective}' --connect-timeout 3 --max-time 8 \
+    "${WEB_BASE}/${LUNA_REPO}/releases/latest" 2>/dev/null)" || return 2
+  case "$location" in
+    */releases/tag/*)
+      tag="${location##*/releases/tag/}"
+      [[ "$tag" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || return 2
+      printf '%s' "$tag"
+      return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 usage() {
@@ -165,13 +187,18 @@ if [[ "$ref" != "checkout" ]]; then
   command -v python3 >/dev/null || die "python3 is required to fetch the SLS Luna payload."
   command -v tar >/dev/null || die "tar is required to unpack the SLS Luna payload."
   if [[ "$ref" == "release" ]]; then
-    release_tag="$(latest_release_tag || true)"
-    if [[ -n "$release_tag" ]]; then
+    release_status=0
+    release_tag="$(latest_release_tag)" || release_status=$?
+    if [[ "$release_status" -eq 0 && -n "$release_tag" ]]; then
       ref="$release_tag"
       printf 'SLS Luna: installing release %s (the latest published release).\n' "$ref"
-    else
+    elif [[ "$release_status" -eq 1 ]]; then
       ref="main"
-      printf 'SLS Luna: no published release found (or the GitHub API is unreachable); installing main instead.\n'
+      printf 'SLS Luna: no published release yet; installing main instead.\n'
+    else
+      # Never fall back to the untested branch tip just because GitHub could
+      # not be asked: that would silently install unreleased code.
+      die "could not look up the latest SLS Luna release (GitHub unreachable or rate limited). Try again later, or pass --main to install the branch tip."
     fi
   fi
   [[ "$ref" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "Invalid ref: ${ref}"
