@@ -8222,6 +8222,244 @@ def cmd_selftest(options):
     return code
 
 
+# ---------------------------------------------------------------------------
+# Real game names instead of "Spacewar".
+#
+# Online-play fixes make some games run as Spacewar (app 480) by shipping a
+# steam_appid.txt that says 480, so Steam shows "Spacewar" on the profile and
+# friends list. This offers an explicit GameTitles configuration override.
+# Whether the running client reloads it and remote friends see it is unverified.
+#
+# Only the unambiguous case is handled: exactly one installed game runs as
+# 480. Luna owns the entry only if it wrote it (recorded in its state, with the
+# value): an entry the user wrote or edited is never changed or removed.
+# ---------------------------------------------------------------------------
+SPACEWAR_APPID = '480'
+_GAME_TITLES_HEADER = re.compile(r'^GameTitles\s*:\s*(.*)$')
+_GAME_TITLES_480 = re.compile(r'^(\s+)480\s*:\s*(.*?)\s*$')
+
+
+def slssteam_config_path():
+    base = os.environ.get('XDG_CONFIG_HOME') or str(home() / '.config')
+    return Path(base) / 'SLSsteam/config.yaml'
+
+
+def spacewar_state_path():
+    return luna_state_dir() / 'spacewar-title.json'
+
+
+def steam_library_dirs():
+    """Every Steam library root: the Steam home plus libraryfolders.vdf paths."""
+    roots, seen = [steam_home()], set()
+    try:
+        text = (steam_home() / 'steamapps/libraryfolders.vdf').read_text(errors='replace')
+    except OSError:
+        text = ''
+    for match in re.finditer(r'"path"\s+"([^"]+)"', text):
+        roots.append(Path(match.group(1).replace('\\\\', '\\')))
+    out = []
+    for root in roots:
+        key = str(root.resolve()) if root.exists() else str(root)
+        if key not in seen and (root / 'steamapps').is_dir():
+            seen.add(key)
+            out.append(root)
+    return out
+
+
+def _acf_value(text, key):
+    match = re.search(r'"%s"\s+"([^"]*)"' % re.escape(key), text, re.I)
+    return match.group(1) if match else ''
+
+
+def _runs_as_spacewar(game_dir):
+    """steam_appid.txt saying 480 at the install root or one level down."""
+    candidates = [game_dir / 'steam_appid.txt']
+    try:
+        candidates += [child / 'steam_appid.txt' for child in sorted(game_dir.iterdir())
+                       if child.is_dir() and not child.is_symlink()]
+    except OSError:
+        return False
+    for path in candidates:
+        try:
+            if path.is_file() and path.stat().st_size <= 64 \
+                    and path.read_text(errors='replace').strip() == SPACEWAR_APPID:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def spacewar_games():
+    """[{'appid', 'name'}] for installed games that run as Spacewar (app 480)."""
+    games = []
+    for root in steam_library_dirs():
+        for manifest in sorted((root / 'steamapps').glob('appmanifest_*.acf')):
+            try:
+                text = manifest.read_text(errors='replace')
+            except OSError:
+                continue
+            appid, name = _acf_value(text, 'appid'), _acf_value(text, 'name')
+            installdir = _acf_value(text, 'installdir')
+            if not appid.isdigit() or appid == SPACEWAR_APPID or not installdir \
+                    or installdir in ('.', '..') or '/' in installdir:
+                continue
+            if _runs_as_spacewar(root / 'steamapps/common' / installdir):
+                games.append({'appid': appid, 'name': name or ('app %s' % appid)})
+    return games
+
+
+def _yaml_scalar(raw):
+    raw = raw.split(' #', 1)[0].strip() if not raw.startswith(('"', "'")) else raw.strip()
+    if raw.startswith('"'):
+        with contextlib.suppress(ValueError):
+            return json.loads(raw)
+    if raw.startswith("'") and raw.endswith("'") and len(raw) >= 2:
+        return raw[1:-1].replace("''", "'")
+    return raw
+
+
+def game_titles_480(lines):
+    """(header_index, entry_index, value) for GameTitles' 480 entry, or Nones.
+
+    header_index is 'inline' when GameTitles is written as a flow map on one
+    line, which this line editor does not rewrite."""
+    headers = [i for i, line in enumerate(lines) if _GAME_TITLES_HEADER.match(line)]
+    if len(headers) > 1:
+        return 'inline', None, None
+    for index, line in enumerate(lines):
+        header = _GAME_TITLES_HEADER.match(line)
+        if not header:
+            continue
+        if header.group(1).split('#', 1)[0].strip():
+            return 'inline', None, None
+        found_entry = None
+        indent = None
+        for offset in range(index + 1, len(lines)):
+            entry = lines[offset]
+            if not entry.strip() or entry.lstrip().startswith('#'):
+                continue
+            if not entry[:1].isspace():
+                break
+            # Only edit a simple block map of numeric app IDs and scalar values.
+            # Reject aliases, quoted keys, nested maps and any ambiguous syntax.
+            match = re.fullmatch(r'( +)([0-9]+):[ \t]+("(?:[^"\\]|\\.)*"|[^#\[\]{}&*!|>\'"]+?)[ \t]*(?:#.*)?', entry)
+            if not match or (indent is not None and match.group(1) != indent):
+                return 'inline', None, None
+            indent = match.group(1)
+            if match.group(2) == '480':
+                if found_entry is not None:
+                    return 'inline', None, None
+                found_entry = (offset, _yaml_scalar(match.group(3)))
+        return (index, *found_entry) if found_entry else (index, None, None)
+    return None, None, None
+
+
+def _write_text_atomic(path, text):
+    mode = 0o644
+    with contextlib.suppress(OSError):
+        mode = stat.S_IMODE(path.stat().st_mode)
+    fd, tmp = tempfile.mkstemp(prefix='.' + path.name + '.', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def sync_spacewar_title(apply=True, enabled=None):
+    """Keep GameTitles 480 on the one installed Spacewar game's real name.
+
+    Returns (status, detail). status: 'set', 'updated', 'removed', 'ok',
+    'user-set', 'none', 'several', 'off', 'no-config', 'inline' or 'error'.
+    With apply=False nothing is written; the status says what would happen.
+    """
+    state_path = spacewar_state_path()
+    state = read_json_file(state_path) or {}
+    if enabled is None:
+        enabled = not state.get('disabled', False)
+    config = slssteam_config_path()
+    try:
+        text = config.read_text()
+    except OSError:
+        return 'no-config', 'no SLSsteam config at %s' % config
+    lines = text.split('\n')
+    header, entry, current = game_titles_480(lines)
+    if header == 'inline':
+        return 'inline', 'GameTitles has an unsupported or ambiguous layout; left alone'
+    if header is None:
+        return 'inline', 'GameTitles block not found; left alone'
+    owned = (entry is not None and state.get('owned') and state.get('name') == current
+             and state.get('line') == lines[entry])
+    games = spacewar_games() if enabled else []
+    want = games[0]['name'] if len(games) == 1 else None
+
+    def save(new_lines, new_state):
+        if apply:
+            _write_text_atomic(config, '\n'.join(new_lines))
+            write_json_file(state_path, new_state)
+
+    keep = {'disabled': True} if not enabled else {}
+    if want is None:
+        if owned:
+            del lines[entry]
+            save(lines, keep)
+            return 'removed', 'removed Luna\'s Spacewar title (%s)' % current
+        if apply and not enabled and state.get('disabled') is not True:
+            write_json_file(state_path, keep)
+        if not enabled:
+            return 'off', 'real names for Spacewar games are turned off'
+        if games:
+            return 'several', '%d games run as Spacewar (%s); the name is not set automatically' % (
+                len(games), ', '.join(game['name'] for game in games))
+        return 'none', 'no installed game runs as Spacewar'
+    if entry is not None and not owned:
+        if current == want:
+            return 'ok', '%s runs as Spacewar; its name is already set in GameTitles' % want
+        return 'user-set', ('GameTitles already names app 480 "%s" (not set by Luna); left alone'
+                            % current)
+    line = '  480: %s' % json.dumps(want, ensure_ascii=False)
+    if entry is not None:
+        if current == want:
+            return 'ok', '%s is configured for app 480; remote display is unverified' % want
+        indent = _GAME_TITLES_480.match(lines[entry]).group(1)
+        line = indent + line.lstrip()
+        lines[entry] = line
+        status = 'updated'
+    elif header is not None:
+        # Match the existing map indentation, if it has entries.
+        for existing in lines[header + 1:]:
+            if not existing.strip() or existing.lstrip().startswith('#'):
+                continue
+            if existing[:1].isspace():
+                line = existing[:len(existing) - len(existing.lstrip())] + line.lstrip()
+            break
+        lines.insert(header + 1, line)
+        status = 'set'
+        status = 'set'
+    save(lines, {'owned': True, 'name': want, 'appid': games[0]['appid'], 'line': line})
+    if not apply:
+        return status, ('%s runs as Spacewar; its real name is not set yet '
+                        '(run: luna spacewar on)' % want)
+    return status, '%s configured for app 480; reload timing and remote display are unverified' % want
+
+
+def cmd_spacewar(options):
+    """luna spacewar [status|on|off]: real names for games that run as Spacewar."""
+    action = getattr(options, 'action', None) or 'status'
+    if action == 'status':
+        status, detail = sync_spacewar_title(apply=False)
+        print('spacewar  : %s' % detail)
+        return EXIT_OK
+    enabled = action == 'on'
+    status, detail = sync_spacewar_title(apply=True, enabled=enabled)
+    print('spacewar  : %s' % detail)
+    return EXIT_REFUSED if status == 'error' else EXIT_OK
+
+
 def cmd_doctor(options):
     """Print-only health check: preflight, update-block heal check, launch options, pacman.
 
@@ -8267,6 +8505,11 @@ def cmd_doctor(options):
     if findings:
         print('Fix the missing path or remove it from the game’s Steam Properties > Launch Options '
               '(use the app ID to identify the game).')
+    print('\n== Spacewar names ==')
+    try:
+        print(sync_spacewar_title(apply=False)[1])
+    except Exception as error:  # noqa: BLE001 - doctor must finish
+        print('WARN: could not check Spacewar games: %s' % error)
     print('\n== pacman ==')
     print(ignore_pkg_hint() or 'ok: nothing to do')
     print('\n== payloads (local only, no network) ==')
@@ -8964,7 +9207,8 @@ def build_parser():
                           ('selftest', cmd_selftest),
                           ('launchers', cmd_launchers_locked),
                            ('timer', cmd_timer), ('hook', cmd_hook_locked), ('host', cmd_host_locked),
-                          ('lumen', cmd_lumen_guard), ('clean', cmd_clean_guard)):
+                          ('lumen', cmd_lumen_guard), ('clean', cmd_clean_guard),
+                          ('spacewar', cmd_spacewar)):
         child = sub.add_parser(name, aliases=['up'] if name == 'update-all' else [])
         child.set_defaults(handler=handler)
         child.add_argument('--only', action='append', default=[],
@@ -8979,6 +9223,9 @@ def build_parser():
                                help='print one JSON object instead of PASS/FAIL lines')
             child.add_argument('--keep-open', action='store_true',
                                help='leave the menu open and skip the close/no-hidden-view checks')
+        if name == 'spacewar':
+            child.add_argument('action', nargs='?', choices=('status', 'on', 'off'), default='status',
+                               help='status (default), or turn real names for Spacewar games on/off')
         if name == 'doctor':
             child.add_argument('--report', action='store_true',
                                help='write one redacted report file for sharing instead of '
