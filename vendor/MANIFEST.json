@@ -37,7 +37,7 @@
     "luna": {
       "files": {
         "backend/main.lua": {
-          "sha256": "0c1c38ebcb9bf0b96ae8f7a8ff80067094dc04d4f56a043298126709ff5905a7",
+          "sha256": "97864f21f5e13f2c189e22fa530900ab6b49331d1dd670c6db6b5c7b84d79975",
           "source_path": "plugin/backend/main.lua"
         },
         "plugin.json": {
@@ -45,7 +45,7 @@
           "source_path": "plugin/plugin.json"
         },
         "public/agent.js": {
-          "sha256": "ffb0a4c1ea646cc707795c75890a7c16083fc67c46d5abe001b2e5f5d9caa391",
+          "sha256": "d67feccb1f6ac6032873e956290f4a0daade2359a19b493deea910c805d91076",
           "source_path": "plugin/public/agent.js"
         },
         "public/panel.js": {
@@ -54,7 +54,7 @@
         }
       },
       "plugin_version": "0.15.2",
-      "source_commit": "577fcec73a9ad25648577d313060274e1e5eeb04",
+      "source_commit": "2df57917086427008a16ac5add43d2a958fb4b07",
       "source_repo": "https://github.com/pablogonz12/Luna"
     },
     "playtime": {
