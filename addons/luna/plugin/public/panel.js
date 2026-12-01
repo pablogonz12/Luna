@@ -2795,7 +2795,10 @@
       summary.className = 'sls-luna-note';
       summary.innerHTML = '<strong>' + games.length + ' installed games</strong>. '
         + excluded.size + ' excluded, ' + (ceilingGb > 0 ? 'only under ' + ceilingGb + ' GB' : 'no size ceiling')
-        + '. Toggling a game here never writes to it.';
+        + '. New exclusions apply to one path. Legacy name exclusions still protect every matching copy. '
+        + 'Removing one allows all matching copies unless separately excluded by path. '
+        + 'The external CLI may exclude other copies with the same name.'
+        + ' Toggling a game here never writes to it.';
       body.appendChild(summary);
 
       compressSearch.value = compressorQuery;
@@ -2825,6 +2828,8 @@
           game.size_display || '',
           game.dedupe_pending ? 'dedupe pending' : '',
           game.community_hint_pct ? 'hint ~' + game.community_hint_pct + '%' : '',
+          game.path || 'path unavailable',
+          excluded.has(game.name) ? 'legacy name exclusion (all matching copies)' : '',
         ].filter(Boolean).join(' \u00b7 ');
         text.append(name, sub);
         // When a queue exists, each row carries its own state and mini bar:
@@ -2851,17 +2856,32 @@
           chip.textContent = state === 'done' && Number(queueEntry.saved) > 0
             ? 'done \u00b7 saved ' + formatSize(queueEntry.saved, 'bytes') : state;
         }
-        const excludedNow = excluded.has(game.name);
+        const legacyExcluded = excluded.has(game.name);
+        const excludedNow = legacyExcluded || excluded.has(game.path);
         const box = document.createElement('div');
         box.className = 'sls-luna-switch' + (excludedNow ? ' on' : '');
         box.appendChild(document.createElement('span'));
-        box.onclick = () => {
-          const next = listOf(settings.excluded).filter(entry => entry !== game.name);
-          if (!excludedNow) next.push(game.name);
-          saveSettings({ excluded: next }, body);
-        };
+        if (legacyExcluded || !game.path || !game.path.startsWith('/')) {
+          box.title = legacyExcluded ? 'Legacy name exclusion protects all matching copies' : 'A valid path is required';
+          box.style.opacity = '.5';
+        } else {
+          box.onclick = () => {
+            const next = listOf(settings.excluded).filter(entry => entry !== game.path);
+            if (!excludedNow) next.push(game.path);
+            saveSettings({ excluded: next }, body);
+          };
+        }
         const parts = [text];
         if (mini) parts.push(mini, chip);
+        if (legacyExcluded) {
+          const remove = document.createElement('button');
+          remove.className = 'sls-luna-btn secondary';
+          remove.textContent = 'Remove name exclusion (all copies)';
+          remove.onclick = () => saveSettings({
+            excluded: listOf(settings.excluded).filter(entry => entry !== game.name),
+          }, body);
+          parts.push(remove);
+        }
         parts.push(box);
         row.append(...parts);
         body.appendChild(row);
