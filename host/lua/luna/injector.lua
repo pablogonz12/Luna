@@ -183,8 +183,15 @@ function Injector:_inject(sess)
         for _, a in ipairs(assets[kind]) do
           local key = d.epoch .. ":" .. a.id
           if not done[key] then
-            sess:evaluate(fmt(a), log_eval(a.id))
-            sess:evaluate(marker_script(key), nil)
+            sess:evaluate(fmt(a), function(res, err)
+              log_eval(a.id)(res, err)
+              -- A failed evaluation must remain eligible for the periodic
+              -- recheck. Marking it unconditionally makes transient startup
+              -- failures permanent until the target is recreated.
+              if not sess.closed and not err and type(res) == "table" and not res.exceptionDetails then
+                sess:evaluate(marker_script(key), nil)
+              end
+            end)
           end
         end
       end

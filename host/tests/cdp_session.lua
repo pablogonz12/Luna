@@ -69,6 +69,9 @@ local function start_server()
               local keys = json.array()
               for k in pairs(S.done[tid]) do keys[#keys + 1] = k end
               result = { result = { type = "object", value = keys } }
+            elseif ex == "MENU_JS" and S.fail_menu_once then
+              S.fail_menu_once = false
+              result = { result = { type = "undefined" }, exceptionDetails = { text = "startup failed" } }
             else
               local mk = ex:match('^%(window%.__lunaDone=window%.__lunaDone||{}%)%["(.-)"%]=1$')
               mk = mk or ex:match('^%(window%.__lunaDone=window%.__lunaDone%|%|{}%)%["(.-)"%]=1$')
@@ -185,6 +188,19 @@ T.test("attach, inject per channel in order, dedupe", function()
   step(inj, 110); step(inj, 112)
   n = 0; for _ in pairs(inj.sessions) do n = n + 1 end
   T.eq(n, 4); T.eq(count(S.evals_of("1"), "MENU_JS"), 1)
+  inj:shutdown()
+end)
+
+T.test("failed panel evaluation is retried on recheck", function()
+  local S = start_server()
+  S.fail_menu_once = true
+  local inj = make_injector(S)
+  step(inj, 100); step(inj, 101); step(inj, 101.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 1)
+  step(inj, 105); step(inj, 105.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 2, "failed asset must be retried")
+  step(inj, 110); step(inj, 110.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 2, "successful retry must be deduplicated")
   inj:shutdown()
 end)
 
