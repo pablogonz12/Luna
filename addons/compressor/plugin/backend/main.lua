@@ -2103,6 +2103,9 @@ function M.register(registry)
     -- A run is game by game: the backend writes the queue and a detached driver
     -- runs one `--compact` per game, so the panel gets a state and a bar per
     -- game and the pass survives the UI closing.
+    -- Read under the job lock shared with settings RPCs, not the registration
+    -- snapshot. External edits do not take this lock and apply on the next run.
+    settings = read_settings()
     if not settings.compress then
       if not settings.dedupe then
         return response({success = false, error = 'Nothing is enabled: turn on compression or deduplication first'})

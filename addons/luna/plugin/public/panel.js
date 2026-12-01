@@ -2835,7 +2835,7 @@
         // When a queue exists, each row carries its own state and mini bar:
         // green when done, blue while running (with the live percentage), red
         // when it failed, dim when still pending.
-        const queueEntry = queue ? (queueByPath[game.path] || queueByName[game.name]) : null;
+        const queueEntry = queue ? (game.path ? queueByPath[game.path] : queueByName[game.name]) : null;
         let mini = null;
         let chip = null;
         if (queueEntry) {

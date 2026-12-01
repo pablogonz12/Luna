@@ -540,6 +540,21 @@ assert(not unsafe_dedupe.success and tostring(unsafe_dedupe.error):find('exclusi
 assert(call(reg, 'SlsCompressorPutSettings', json.encode({
   compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
 })).success, 'dedupe-only settings refused')
+-- Simulate another surface writing settings without a preceding Get.
+local settings_path = data_dir .. '/settings.json'
+local function disk_settings(value)
+  local file = assert(io.open(settings_path, 'wb'))
+  assert(file:write(json.encode(value)))
+  assert(file:close())
+end
+disk_settings({compress = false, dedupe = true, excluded = {'A'}})
+local disk_excluded = call(reg, 'SlsCompressorRun', json.encode({action = 'run'}))
+assert(not disk_excluded.success and tostring(disk_excluded.error):find('exclusion', 1, true),
+  'run must reload exclusions from disk before starting dedupe')
+disk_settings({compress = false, dedupe = false, excluded = {}})
+assert(not call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success,
+  'run must reload operation flags from disk')
+disk_settings({compress = false, dedupe = true, excluded = {}})
 assert(call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success, 'dedupe-only run refused')
 local dedupe_only = wait_for(reg, function(state) return state.job and not state.job.running end)
 assert(dedupe_only.job.log:find('ARGS: --dedupe', 1, true), 'dedupe-only must run --dedupe')
