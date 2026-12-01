@@ -547,6 +547,64 @@ local function disk_settings(value)
   assert(file:write(json.encode(value)))
   assert(file:close())
 end
+local run_payload = json.encode({action = 'run'})
+local function settings_refused()
+  local result = call(reg, 'SlsCompressorRun', run_payload)
+  assert(not result.success and tostring(result.error):find('settings', 1, true),
+    'run must refuse unavailable or invalid settings')
+end
+os.remove(settings_path)
+settings_refused()
+do
+  local file = assert(io.open(settings_path, 'wb'))
+  assert(file:write('{broken'))
+  assert(file:close())
+end
+settings_refused()
+disk_settings({compress = false, dedupe = true, excluded = 'A'})
+settings_refused()
+disk_settings({compress = false, dedupe = true, excluded = {'bad/name'}})
+settings_refused()
+disk_settings({compress = false, dedupe = true, excluded = {}})
+do
+  local open = io.open
+  io.open = function(path, mode)
+    if path == settings_path and mode == 'rb' then return nil, 'permission denied', 13 end
+    return open(path, mode)
+  end
+  settings_refused()
+  io.open = open
+end
+-- Simulate a competing settings RPC while Run owns the job lock. Suppress
+-- retries in the nested call; it must refuse without writing any settings.
+do
+  local open, execute, attempted = io.open, os.execute, false
+  io.open = function(path, mode)
+    if path == settings_path and mode == 'rb' and not attempted then
+      attempted = true
+      assert(open(data_dir .. '/job.lock', 'rb')):close()
+      os.execute = function(command)
+        if command:find(' ln ', 1, true) or command:match('^ln ')
+          or command:find('sleep 0.05', 1, true) or command:find('job.lock.reap', 1, true) then
+          return false
+        end
+        return execute(command)
+      end
+      local result = call(reg, 'SlsCompressorPutSettings',
+        json.encode({compress = false, dedupe = true, excluded = {'A'}}))
+      os.execute = execute
+      assert(not result.success and tostring(result.error):find('busy', 1, true),
+        'settings write bypassed the run lock')
+    end
+    return open(path, mode)
+  end
+  -- Both-off prevents starting a job after the contention check.
+  disk_settings({compress = false, dedupe = false, excluded = {}})
+  assert(not call(reg, 'SlsCompressorRun', run_payload).success)
+  io.open, os.execute = open, execute
+  assert(attempted and read(settings_path):find('"dedupe":false', 1, true),
+    'contending settings write changed the policy')
+end
 disk_settings({compress = false, dedupe = true, excluded = {'A'}})
 local disk_excluded = call(reg, 'SlsCompressorRun', json.encode({action = 'run'}))
 assert(not disk_excluded.success and tostring(disk_excluded.error):find('exclusion', 1, true),

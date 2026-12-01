@@ -343,12 +343,35 @@ local function default_settings()
   }
 end
 
-local function read_settings()
+local function read_settings(strict)
   local data = default_settings()
   local raw = read_text(SETTINGS)
-  if not raw then return data end
+  if not raw then if strict then return nil end; return data end
   local ok, value = pcall(json.decode, raw)
-  if not ok or type(value) ~= 'table' then return data end
+  if not ok or type(value) ~= 'table' then if strict then return nil end; return data end
+  if strict then
+    -- Never turn missing or damaged safety controls into permissive defaults.
+    if type(value.compress) ~= 'boolean' or type(value.dedupe) ~= 'boolean'
+      or type(value.excluded) ~= 'table' then return nil end
+    local count = 0
+    for key, entry in pairs(value.excluded) do
+      if type(key) ~= 'number' or key < 1 or key ~= math.floor(key)
+        or not valid_exclusion(entry) then return nil end
+      count = count + 1
+    end
+    if count > 4096 or count ~= #value.excluded then return nil end
+    if value.maxSizeGb ~= nil then
+      local size = tonumber(value.maxSizeGb)
+      if not size or size ~= size or size < 0 or size > 100000 then return nil end
+    end
+  end
+  -- Fail closed on the non-strict path too: a damaged file must not become
+  -- an enabled, exclusion-free default.
+  if not strict then
+    if type(value.compress) ~= 'boolean' then value.compress = false end
+    if type(value.dedupe) ~= 'boolean' then value.dedupe = false end
+    if type(value.excluded) ~= 'table' then value.excluded = {} end
+  end
   if type(value.compress) == 'boolean' then data.compress = value.compress end
   if type(value.dedupe) == 'boolean' then data.dedupe = value.dedupe end
   if type(value.eco) == 'boolean' then data.eco = value.eco end
@@ -2104,8 +2127,12 @@ function M.register(registry)
     -- runs one `--compact` per game, so the panel gets a state and a bar per
     -- game and the pass survives the UI closing.
     -- Read under the job lock shared with settings RPCs, not the registration
-    -- snapshot. External edits do not take this lock and apply on the next run.
-    settings = read_settings()
+    -- snapshot. External edits do not participate in this lock.
+    local current_settings = read_settings(true)
+    if not current_settings then
+      return response({success = false, error = 'Compressor settings are missing, unreadable or invalid. Review and save settings before running.'})
+    end
+    settings = current_settings
     if not settings.compress then
       if not settings.dedupe then
         return response({success = false, error = 'Nothing is enabled: turn on compression or deduplication first'})
@@ -2215,7 +2242,7 @@ function M.register(registry)
     return response({success = true, cancelled = true, pid = pid})
   end
 
-  for _, name in ipairs({'SlsCompressorGet', 'SlsCompressorAcceptSnapshots',
+  for _, name in ipairs({'SlsCompressorGet', 'SlsCompressorPutSettings', 'SlsCompressorAcceptSnapshots',
     'SlsCompressorRun', 'SlsCompressorCancel'}) do
     local handler = registry[name]
     registry[name] = function(raw)
