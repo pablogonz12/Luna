@@ -981,4 +981,31 @@ test('duplicated identical histories are counted once', function()
   expect(total(a) == 3600, 'the same history was counted twice (' .. total(a) .. ')')
 end)
 
+test('active heartbeat survives backend restart without crediting downtime', function()
+  local home = new_world('active-restart')
+  local a = machine(home, 'hosta')
+  expect(start(a, 620, 'restart-session').success)
+  CLOCK = CLOCK + 10
+  expect(pulse(a, 620, 'restart-session', 1, 10).success)
+  CLOCK = CLOCK + 120
+  local b = machine(home, 'hosta')
+  expect(get(b).active['620'] ~= nil, 'restart lost the active heartbeat')
+  expect(total(b) == 10, 'restart credited time after the last heartbeat')
+  expect(pulse(b, 620, 'restart-session', 2, 10).success, 'resumed pulse rejected')
+  expect(total(b) == 20, 'resumed session counted incorrectly')
+end)
+
+test('new session closes orphan at its last heartbeat', function()
+  local home = new_world('orphan-restart')
+  local a = machine(home, 'hosta')
+  expect(start(a, 620, 'old-session').success)
+  CLOCK = CLOCK + 10
+  expect(pulse(a, 620, 'old-session', 1, 10).success)
+  CLOCK = CLOCK + 120
+  local b = machine(home, 'hosta')
+  expect(start(b, 620, 'new-session').success)
+  expect(total(b) == 10, 'orphan credited past its last heartbeat')
+  expect(get(b).active['620'].sid == 'new-session', 'new session did not replace orphan')
+end)
+
 print('playtime merge smoke: ' .. passed .. ' tests passed')
