@@ -987,3 +987,30 @@ test('the agent handles a library refresh request through storage',async()=>{
   } finally { console.warn=warn; }
 });
 
+test('a late inventory push schedules another automatic pass while one is running',async()=>{
+  const listeners=[], calls=[];
+  let release;
+  const w={appStore:{allApps:[{appid:98761,app_type:1,display_name:'Late inventory test'}]},
+    localStorage:{getItem:()=>null,setItem:()=>{}},
+    setTimeout:()=>0,
+    addEventListener:(type,fn)=>{if(type==='storage')listeners.push(fn);},
+    Millennium:{callServerMethod:(_plugin,fn)=>{
+      calls.push(fn);
+      if(fn==='SlsHltbRefreshNext' && calls.filter(x=>x===fn).length===1)
+        return new Promise(resolve=>{release=resolve;});
+      return JSON.stringify({success:true,games:{}});
+    }}};
+  const warn=console.warn;
+  console.warn=()=>{};
+  try {
+    bootLunaMenu(w);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.ok(release);
+    w.appStore.allApps.push({appid:98762,app_type:1,display_name:'New game'});
+    listeners.forEach(fn=>fn({key:'slsLunaLibraryRefresh'}));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    release(JSON.stringify({success:true}));
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(calls.filter(fn=>fn==='SlsHltbRefreshNext').length,2);
+  } finally { console.warn=warn; }
+});

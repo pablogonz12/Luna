@@ -552,7 +552,7 @@ end
 
 -- Lowercase, fold common Latin accents (byte-wise so no utf8 library is
 -- required), strip trademark noise and collapse everything non-alphanumeric
--- into single spaces. Purely presentational rules: no transliteration.
+-- into single spaces, preserving other UTF-8 bytes. No transliteration.
 local ACCENTS = {
   ['\195\137'] = 'e', ['\195\169'] = 'e', ['\195\168'] = 'e', ['\195\170'] = 'e', ['\195\171'] = 'e',
   ['\195\129'] = 'a', ['\195\161'] = 'a', ['\195\160'] = 'a', ['\195\164'] = 'a', ['\195\162'] = 'a',
@@ -566,10 +566,10 @@ local ACCENTS = {
 function M.normalize(text)
   local out = tostring(text or ''):lower()
   out = out:gsub('\226\132\162', ''):gsub('\194\174', ''):gsub('\194\169', '') -- ™ ® ©
-  out = out:gsub("['\226\128\153]", '') -- apostrophes: Assassin's == Assassins
+  out = out:gsub("'", ''):gsub('\226\128\153', '') -- straight and curly apostrophes
   out = out:gsub('%s*&%s*', ' and ')
   for bytes, plain in pairs(ACCENTS) do out = out:gsub(bytes, plain) end
-  out = out:gsub('[^%w]+', ' ')
+  out = out:gsub('[^%w\128-\255]+', ' ')
   out = out:gsub('^%s+', ''):gsub('%s+$', '')
   -- A leading article is not part of the title ("The Witcher 3" == "Witcher 3").
   out = out:gsub('^the%s+', '')

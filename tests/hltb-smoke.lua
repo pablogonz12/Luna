@@ -251,7 +251,12 @@ assert(backend.normalize('  Pokémon   Legends: Arceus ') == 'pokemon legends ar
 assert(backend.normalize('Ori & the Blind Forest') == 'ori and the blind forest',
   'an ampersand is the word "and"')
 assert(backend.normalize('The Witcher 3') == 'witcher 3', 'a leading article is not part of a title')
-assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
+  assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
+  assert(backend.normalize('Assassin’s Creed') == 'assassins creed', 'curly apostrophes fold away')
+  assert(backend.normalize('猫のゲーム') == '猫のゲーム', 'UTF-8 title bytes must survive')
+  assert(backend.normalize('猫のゲーム') ~= backend.normalize('犬のゲーム'), 'different titles must not collapse')
+  local score, quality = backend.name_score('猫のゲーム', '犬のゲーム')
+  assert(not score or quality == 'weak', 'different non-Latin titles must not be a confident match')
 assert(backend.normalize('') == '')
 
 assert(select(2, backend.name_score('Test', 'Test Drive Unlimited')) == 'weak',

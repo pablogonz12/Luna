@@ -1132,9 +1132,10 @@
     }
     // The backend caps HTTP requests across its whole session, including token
     // retries. This loop stays sequential and stops on network/rate errors.
-    let autoRunning = false;
+    let autoRunning = false, autoAgain = false;
     const autoRefresh = async () => {
-      if (autoRunning || typeof w.setTimeout !== 'function') return;
+      if (typeof w.setTimeout !== 'function') return;
+      if (autoRunning) { autoAgain = true; return; }
       autoRunning = true;
       const wait = ms => new Promise(resolve => w.setTimeout(resolve, ms));
       let changed = false;
@@ -1154,7 +1155,10 @@
         }
         if (changed) await refreshHltbData(w);
       } catch (error) { reportAgentFailure(w, 'hltb background refresh', error); }
-      finally { autoRunning = false; }
+      finally {
+        autoRunning = false;
+        if (autoAgain) { autoAgain = false; autoRefresh(); }
+      }
     };
     pushLibrary(w).then(autoRefresh);
     refreshHltbData(w)
