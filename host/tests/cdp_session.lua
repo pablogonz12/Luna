@@ -69,17 +69,26 @@ local function start_server()
               local keys = json.array()
               for k in pairs(S.done[tid]) do keys[#keys + 1] = k end
               result = { result = { type = "object", value = keys } }
-            elseif ex == "MENU_JS" and S.fail_menu_once then
+            elseif ex:find("MENU_JS", 1, true) and S.fail_menu_once then
               S.fail_menu_once = false
               result = { result = { type = "undefined" }, exceptionDetails = { text = "startup failed" } }
             else
-              local mk = ex:match('^%(window%.__lunaDone=window%.__lunaDone||{}%)%["(.-)"%]=1$')
-              mk = mk or ex:match('^%(window%.__lunaDone=window%.__lunaDone%|%|{}%)%["(.-)"%]=1$')
+              local mk = ex:match('%(window%.__lunaDone=window%.__lunaDone%|%|{}%)%["(.-)"%]=1$')
               if mk then S.done[tid][mk] = true end
               result = { result = { type = "undefined" } }
             end
           end
-          c:push(ws.encode(1, json.encode({ id = req.id, result = result }), { mask = false }))
+          if S.timeout_menu_once and req.method == "Runtime.evaluate" and req.params.expression:find("MENU_JS", 1, true) then
+            S.timeout_menu_once = false
+            S.done[tid] = {} -- command failed before executing
+          else
+            c:push(ws.encode(1, json.encode({ id = req.id, result = result }), { mask = false }))
+            if S.navigate_menu_once and req.method == "Runtime.evaluate" and req.params.expression:find("MENU_JS", 1, true) then
+              S.navigate_menu_once = false
+              S.done[tid] = {} -- navigate after execution but before response is handled
+              c:push(ws.encode(1, json.encode({ method = "Page.frameNavigated", params = { frame = { id = "f" } } }), { mask = false }))
+            end
+          end
         elseif m.opcode == 8 then
           S.closed_by_client = (S.closed_by_client or 0) + 1
         end
@@ -168,7 +177,7 @@ T.test("attach, inject per channel in order, dedupe", function()
   local css_i, js_i
   for i, e in ipairs(ev) do
     if e:find("data-luna-css", 1, true) then css_i = i end
-    if e == "MENU_JS" then js_i = i end
+    if e:find("MENU_JS", 1, true) then js_i = i end
   end
   T.ok(css_i < js_i, "css before js")
   -- agent only agent, web only web
@@ -188,6 +197,30 @@ T.test("attach, inject per channel in order, dedupe", function()
   step(inj, 110); step(inj, 112)
   n = 0; for _ in pairs(inj.sessions) do n = n + 1 end
   T.eq(n, 4); T.eq(count(S.evals_of("1"), "MENU_JS"), 1)
+  inj:shutdown()
+end)
+
+T.test("navigation after asset response cannot mark the new page", function()
+  local S = start_server()
+  S.navigate_menu_once = true
+  local inj = make_injector(S)
+  step(inj, 100); step(inj, 101); step(inj, 101.5)
+  step(inj, 102); step(inj, 102.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 2, "new page must execute the asset")
+  step(inj, 105); step(inj, 105.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 2, "new page is marked only after execution")
+  inj:shutdown()
+end)
+
+T.test("timed out panel evaluation is retried on recheck", function()
+  local S = start_server()
+  S.timeout_menu_once = true
+  local inj = make_injector(S)
+  step(inj, 100); step(inj, 101); step(inj, 101.5)
+  step(inj, 105); step(inj, 105.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 2, "unexecuted timed-out asset must be retried")
+  step(inj, 110); step(inj, 110.5)
+  T.eq(count(S.evals_of("1"), "MENU_JS"), 2, "successful retry must be deduplicated")
   inj:shutdown()
 end)
 
