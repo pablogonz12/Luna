@@ -66,7 +66,10 @@ an executable path relative to the game (for example `bin/Game.exe`), and
 the loader you chose using OptiScaler's documentation. Luna resolves the game
 through Steam's manifests and shows the loader and `OptiScaler.ini` paths, including
 case-insensitive collisions. It makes no changes and does not select or verify a
-release, infer compatibility, or inventory optional dependencies. The same check is
+release, determine ownership or file type of collisions, infer compatibility,
+inventory optional dependencies, make backups, or verify restore. This is a
+point-in-time name check, **not an exact install diff** or authorization to write;
+the game tree may change after the check. The same check is
 available as:
 
 ```sh
@@ -98,6 +101,14 @@ Preconditions before enabling writes:
    the game's Proton runtime.
 3. An identity check: the selected game must resolve to an app id and an
    install path Luna can prove (the same mapping the artwork picker uses).
+
+The current preview does not satisfy those write preconditions. In particular,
+neither an arbitrary local cache nor a release download is trusted merely because
+it exists. A future design must verify payload provenance and integrity, define
+Luna-owned files independently of similarly named user files, revalidate the
+target and preview at execution, and test backup and byte-for-byte restore,
+including interrupted operations and changed files, in isolated fake game trees.
+No install, update, or removal command is enabled by this preview.
 
 Acceptance for step 2: deploying to a chosen game shows the exact file diff
 before writing, makes backups, verifies the game still launches, can restore

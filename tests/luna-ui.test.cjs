@@ -2099,6 +2099,8 @@ async function openGraphicsPage(document,options){
 test('Graphics can preview OptiScaler target files without an install request',async()=>{
   const document=fakeDom();
   const {calls,overlay}=await openGraphicsPage(document);
+  assert.match(textOf(overlay),/not a complete install diff/);
+  assert.match(textOf(overlay),/ownership, compatibility, backup or restore/);
   findNode(overlay,node=>node.placeholder==='Steam app ID').value='42';
   findNode(overlay,node=>node.placeholder==='Game executable (e.g. bin/Game.exe)').value='bin/Game.exe';
   const button=findNode(overlay,node=>node.textContent==='Preview OptiScaler install');

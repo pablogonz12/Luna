@@ -4666,7 +4666,7 @@
           line((entry.kind === 'client' ? 'Client: ' : 'Files: ') + entry.path);
         });
       }
-      line('Preview the core OptiScaler files for a Steam game. This does not check compatibility or install anything.');
+      line('Read-only target check: only the selected loader and OptiScaler.ini are listed, not a complete install diff. No payload, ownership, compatibility, backup or restore is verified; nothing is installed.');
       const appid = document.createElement('input');
       appid.placeholder = 'Steam app ID';
       appid.setAttribute('aria-label', 'Steam app ID');
