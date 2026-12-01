@@ -307,6 +307,14 @@ local function valid_game_name(value)
     and value:find('[\r\n/]') == nil and value ~= '.' and value ~= '..'
 end
 
+local function valid_exclusion(value)
+  if valid_game_name(value) then return true end
+  return type(value) == 'string' and #value <= 4096 and value:sub(1, 1) == '/'
+    and not value:find('[\r\n\t]') and not value:find('//', 1, true)
+    and not value:match('/%.%./') and not value:match('/%.%.$')
+    and not value:match('/%./') and not value:match('/%.$') and value:sub(-1) ~= '/'
+end
+
 local function normalize_languages(raw)
   local seen, list = {}, {}
   for token in tostring(raw or ''):gmatch('[^,%s]+') do
@@ -335,12 +343,35 @@ local function default_settings()
   }
 end
 
-local function read_settings()
+local function read_settings(strict)
   local data = default_settings()
   local raw = read_text(SETTINGS)
-  if not raw then return data end
+  if not raw then if strict then return nil end; return data end
   local ok, value = pcall(json.decode, raw)
-  if not ok or type(value) ~= 'table' then return data end
+  if not ok or type(value) ~= 'table' then if strict then return nil end; return data end
+  if strict then
+    -- Never turn missing or damaged safety controls into permissive defaults.
+    if type(value.compress) ~= 'boolean' or type(value.dedupe) ~= 'boolean'
+      or type(value.excluded) ~= 'table' then return nil end
+    local count = 0
+    for key, entry in pairs(value.excluded) do
+      if type(key) ~= 'number' or key < 1 or key ~= math.floor(key)
+        or not valid_exclusion(entry) then return nil end
+      count = count + 1
+    end
+    if count > 4096 or count ~= #value.excluded then return nil end
+    if value.maxSizeGb ~= nil then
+      local size = tonumber(value.maxSizeGb)
+      if not size or size ~= size or size < 0 or size > 100000 then return nil end
+    end
+  end
+  -- Fail closed on the non-strict path too: a damaged file must not become
+  -- an enabled, exclusion-free default.
+  if not strict then
+    if type(value.compress) ~= 'boolean' then value.compress = false end
+    if type(value.dedupe) ~= 'boolean' then value.dedupe = false end
+    if type(value.excluded) ~= 'table' then value.excluded = {} end
+  end
   if type(value.compress) == 'boolean' then data.compress = value.compress end
   if type(value.dedupe) == 'boolean' then data.dedupe = value.dedupe end
   if type(value.eco) == 'boolean' then data.eco = value.eco end
@@ -353,7 +384,7 @@ local function read_settings()
     data.maxSizeGb = math.floor(size * 1000 + 0.5) / 1000
   end
   for _, name in ipairs(type(value.excluded) == 'table' and value.excluded or {}) do
-    if valid_game_name(name) and #data.excluded < 4096 then
+    if valid_exclusion(name) and #data.excluded < 4096 then
       data.excluded[#data.excluded + 1] = name
     end
   end
@@ -369,8 +400,12 @@ local function save_settings(data)
   write_text(TOOL_DIR .. '/visual_target', (data.assets and data.assetProfile or 'native') .. '\n')
   write_text(TOOL_DIR .. '/max_size_mib', tostring(math.floor(data.maxSizeGb * 1024 + 0.5)) .. '\n')
   write_text(TOOL_DIR .. '/keep_languages', data.keepLanguages .. '\n')
+  -- The CLI's mirror accepts names only; conservatively exclude all copies of
+  -- a path's basename there. Luna's queue uses the exact path below.
+  local names = {}
+  for _, entry in ipairs(data.excluded) do names[#names + 1] = entry:match('([^/]+)$') end
   write_text(TOOL_DIR .. '/exclude_games',
-    (#data.excluded > 0 and table.concat(data.excluded, '\n') .. '\n' or ''))
+    (#names > 0 and table.concat(names, '\n') .. '\n' or ''))
   return true
 end
 
@@ -392,7 +427,7 @@ local function build_plan(status, settings)
       plan.running = plan.running + 1
     else
       plan.pending = plan.pending + 1
-      local excluded = blocked[game.name] == true
+      local excluded = blocked[game.name] == true or blocked[game.path] == true
       local over = ceiling_bytes > 0 and size >= ceiling_bytes
       if excluded then plan.excluded = plan.excluded + 1 end
       if over then plan.overSize = plan.overSize + 1 end
@@ -429,7 +464,7 @@ local function build_queue(status, settings)
     local size = tonumber(game.size_bytes) or 0
     local path = tostring(game.path or '')
     local name = tostring(game.name or '')
-    local excluded = blocked[name] == true
+    local excluded = blocked[name] == true or blocked[path] == true
     local over = ceiling_bytes > 0 and size >= ceiling_bytes
     if not excluded and not over and path ~= '' and name ~= '' then
       local compress = settings.compress and (state == 'UNCOMPRESSED' or state == 'UPDATED')
@@ -1957,7 +1992,7 @@ function M.register(registry)
     end
     local seen = {}
     for _, name in ipairs(type(obj.excluded) == 'table' and obj.excluded or {}) do
-      if valid_game_name(name) and not seen[name] and #next_settings.excluded < 4096 then
+      if valid_exclusion(name) and not seen[name] and #next_settings.excluded < 4096 then
         seen[name] = true
         next_settings.excluded[#next_settings.excluded + 1] = name
       end
@@ -2091,9 +2126,21 @@ function M.register(registry)
     -- A run is game by game: the backend writes the queue and a detached driver
     -- runs one `--compact` per game, so the panel gets a state and a bar per
     -- game and the pass survives the UI closing.
+    -- Read under the job lock shared with settings RPCs, not the registration
+    -- snapshot. External edits do not participate in this lock.
+    local current_settings = read_settings(true)
+    if not current_settings then
+      return response({success = false, error = 'Compressor settings are missing, unreadable or invalid. Review and save settings before running.'})
+    end
+    settings = current_settings
     if not settings.compress then
       if not settings.dedupe then
         return response({success = false, error = 'Nothing is enabled: turn on compression or deduplication first'})
+      end
+      -- The upstream whole-library dedupe command does not honour exclusions.
+      -- Refuse rather than touch a game the user explicitly excluded.
+      if #settings.excluded > 0 then
+        return response({success = false, error = 'Dedupe-only cannot safely honour exclusions. Temporarily clear exclusions, or enable compression (which deduplicates each queued game).'})
       end
       -- Dedupe-only has no per-game command; the tool's library pass is the
       -- maintenance path and the queue does not apply.
@@ -2110,7 +2157,13 @@ function M.register(registry)
     if not status then
       return response({success = false, error = 'Scan the library first so the queue can be built'})
     end
-    local queue = build_queue(status, settings)
+    local run_settings = settings
+    if obj.includeLarge == true then
+      run_settings = {}
+      for key, value in pairs(settings) do run_settings[key] = value end
+      run_settings.maxSizeGb = 0
+    end
+    local queue = build_queue(status, run_settings)
     if #queue == 0 then
       return response({success = false, error = 'Nothing to do with the current settings'})
     end
@@ -2189,7 +2242,7 @@ function M.register(registry)
     return response({success = true, cancelled = true, pid = pid})
   end
 
-  for _, name in ipairs({'SlsCompressorGet', 'SlsCompressorAcceptSnapshots',
+  for _, name in ipairs({'SlsCompressorGet', 'SlsCompressorPutSettings', 'SlsCompressorAcceptSnapshots',
     'SlsCompressorRun', 'SlsCompressorCancel'}) do
     local handler = registry[name]
     registry[name] = function(raw)

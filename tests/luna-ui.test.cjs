@@ -1328,6 +1328,30 @@ test('the status tab shows the game-by-game queue with bars',async()=>{
   assert.ok(findNode(overlay,node=>node.className==='sls-luna-mini'),'a per-game mini bar was not rendered');
 });
 
+test('compressor queue uses path identity, with name fallback only for pathless games',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const fixture=compressorFixture();
+  fixture.status.games=[
+    {name:'Duplicate',path:'/games/one',status:'UNCOMPRESSED'},
+    {name:'Duplicate',path:'/games/two',status:'UNCOMPRESSED'},
+    {name:'Legacy',status:'UNCOMPRESSED'},
+  ];
+  fixture.queue={games:[
+    {name:'Duplicate',path:'/games/one',status:'done'},
+    {name:'Legacy',status:'pending'},
+  ]};
+  const {w}=fakeWindow(document,{compressor:fixture});
+  mount(w);
+  const overlay=await openCompressor(document,'Games');
+  const row=path=>findNode(overlay,node=>node.className==='sls-luna-row'&&textOf(node).includes(path));
+  assert.ok(findNode(row('/games/one'),node=>node.className==='sls-luna-chip done'));
+  assert.ok(!findNode(row('/games/two'),node=>(node.className||'').startsWith('sls-luna-chip')),
+    'a different path with the same name must not inherit queue state');
+  assert.ok(findNode(row('Legacy'),node=>node.className==='sls-luna-chip pending'),
+    'pathless games retain legacy name matching');
+});
+
 test('game names from disk are written as text, never markup',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);
@@ -1404,6 +1428,7 @@ test('the games tab toggles per-game exclusions through PutSettings',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);
   const fixture=compressorFixture();
+  fixture.status.games[0].path='/library/Cronos';
   const {w,calls}=fakeWindow(document,{compressor:fixture});
   mount(w);
   const overlay=await openCompressor(document,'Games');
@@ -1417,7 +1442,27 @@ test('the games tab toggles per-game exclusions through PutSettings',async()=>{
   rowSwitch.onclick();
   await new Promise(resolve=>setTimeout(resolve,20));
   const saved=calls.filter(c=>c.fn==='SlsCompressorPutSettings').pop();
-  assert.deepEqual(saved.payload.excluded,['Cronos: The New Dawn'],'the exclusion must be saved');
+  assert.deepEqual(saved.payload.excluded,['/library/Cronos'],'the path exclusion must be saved');
+});
+
+test('legacy name exclusions protect duplicate copies and cannot be narrowed accidentally',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const fixture=compressorFixture();
+  fixture.status.games=[
+    {name:'Same',path:'/one/Same',status:'UNCOMPRESSED'},
+    {name:'Same',path:'/two/Same',status:'UNCOMPRESSED'}];
+  fixture.settings.excluded=['Same'];
+  const {w,calls}=fakeWindow(document,{compressor:fixture});
+  mount(w);
+  const overlay=await openCompressor(document,'Games');
+  assert.match(textOf(overlay),/\/one\/Same/);
+  assert.match(textOf(overlay),/\/two\/Same/);
+  assert.match(textOf(overlay),/legacy name exclusion \(all matching copies\)/);
+  const switches=collect(overlay,node=>(node.className||'').startsWith('sls-luna-switch'));
+  assert.equal(switches.length,2);
+  assert.ok(switches.every(node=>node.className.includes(' on') && !node.onclick));
+  assert.equal(calls.filter(c=>c.fn==='SlsCompressorPutSettings').length,0);
 });
 
 test('the log tab shows the sanitized job tail',async()=>{

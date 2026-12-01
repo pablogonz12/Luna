@@ -462,6 +462,37 @@ local planned = call(reg, 'SlsCompressorGet')
 assert(planned.plan.excluded == 1 and planned.plan.compress == 0 and planned.plan.blocked == 1,
   'the plan must hold back the excluded game')
 
+-- A path exclusion targets exactly that installed copy.
+local path_setting = call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = true, dedupe = true, maxSizeGb = 0, excluded = { '/games/A' },
+}))
+assert(path_setting.settings.excluded[1] == '/games/A', 'path exclusion was not preserved')
+assert(call(reg, 'SlsCompressorGet').plan.excluded == 1, 'path exclusion did not block its game')
+
+-- A one-run size override must not persist or override exclusions.
+local scan_file = home .. '/.local/share/slssteam-integrations/compressor/status.json'
+local original_scan = assert(read(scan_file))
+do
+  local scan = json.decode(original_scan)
+  scan.games[1].size_bytes = 2 * 1024 * 1024 * 1024
+  local file = assert(io.open(scan_file, 'wb')); file:write(json.encode(scan)); file:close()
+end
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = true, dedupe = true, maxSizeGb = 1, excluded = {},
+})).success)
+assert(not call(reg, 'SlsCompressorRun', json.encode({ action = 'run' })).success,
+  'large game should be held back without override')
+local large = call(reg, 'SlsCompressorRun', json.encode({ action = 'run', includeLarge = true }))
+assert(large.success and large.job.queue == 1, 'one-run size override did not queue the game')
+wait_for(reg, function(state) return state.queue and state.queue.finished end, 20)
+assert(call(reg, 'SlsCompressorGet').settings.maxSizeGb == 1, 'override changed the saved limit')
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = true, dedupe = true, maxSizeGb = 1, excluded = { '/games/A' },
+})).success)
+assert(not call(reg, 'SlsCompressorRun', json.encode({ action = 'run', includeLarge = true })).success,
+  'size override must not bypass exclusions')
+do local file = assert(io.open(scan_file, 'wb')); file:write(original_scan); file:close() end
+
 -- The run is game by game: the backend writes a queue and a driver, and the
 -- driver invokes the tool once per game with machine-readable lines.
 idle(reg)
@@ -501,8 +532,87 @@ assert(call(reg, 'SlsCompressorGet').settings.runOrder == 'largest', 'the run or
 
 -- Dedupe-only mode keeps the tool's library pass, not the queue.
 assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = { 'A' },
+})).success, 'dedupe-only exclusion settings refused')
+local unsafe_dedupe = call(reg, 'SlsCompressorRun', json.encode({action = 'run'}))
+assert(not unsafe_dedupe.success and tostring(unsafe_dedupe.error):find('exclusion', 1, true),
+  'dedupe-only must not run a whole-library pass with exclusions')
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
   compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
 })).success, 'dedupe-only settings refused')
+-- Simulate another surface writing settings without a preceding Get.
+local settings_path = data_dir .. '/settings.json'
+local function disk_settings(value)
+  local file = assert(io.open(settings_path, 'wb'))
+  assert(file:write(json.encode(value)))
+  assert(file:close())
+end
+local run_payload = json.encode({action = 'run'})
+local function settings_refused()
+  local result = call(reg, 'SlsCompressorRun', run_payload)
+  assert(not result.success and tostring(result.error):find('settings', 1, true),
+    'run must refuse unavailable or invalid settings')
+end
+os.remove(settings_path)
+settings_refused()
+do
+  local file = assert(io.open(settings_path, 'wb'))
+  assert(file:write('{broken'))
+  assert(file:close())
+end
+settings_refused()
+disk_settings({compress = false, dedupe = true, excluded = 'A'})
+settings_refused()
+disk_settings({compress = false, dedupe = true, excluded = {'bad/name'}})
+settings_refused()
+disk_settings({compress = false, dedupe = true, excluded = {}})
+do
+  local open = io.open
+  io.open = function(path, mode)
+    if path == settings_path and mode == 'rb' then return nil, 'permission denied', 13 end
+    return open(path, mode)
+  end
+  settings_refused()
+  io.open = open
+end
+-- Simulate a competing settings RPC while Run owns the job lock. Suppress
+-- retries in the nested call; it must refuse without writing any settings.
+do
+  local open, execute, attempted = io.open, os.execute, false
+  io.open = function(path, mode)
+    if path == settings_path and mode == 'rb' and not attempted then
+      attempted = true
+      assert(open(data_dir .. '/job.lock', 'rb')):close()
+      os.execute = function(command)
+        if command:find(' ln ', 1, true) or command:match('^ln ')
+          or command:find('sleep 0.05', 1, true) or command:find('job.lock.reap', 1, true) then
+          return false
+        end
+        return execute(command)
+      end
+      local result = call(reg, 'SlsCompressorPutSettings',
+        json.encode({compress = false, dedupe = true, excluded = {'A'}}))
+      os.execute = execute
+      assert(not result.success and tostring(result.error):find('busy', 1, true),
+        'settings write bypassed the run lock')
+    end
+    return open(path, mode)
+  end
+  -- Both-off prevents starting a job after the contention check.
+  disk_settings({compress = false, dedupe = false, excluded = {}})
+  assert(not call(reg, 'SlsCompressorRun', run_payload).success)
+  io.open, os.execute = open, execute
+  assert(attempted and read(settings_path):find('"dedupe":false', 1, true),
+    'contending settings write changed the policy')
+end
+disk_settings({compress = false, dedupe = true, excluded = {'A'}})
+local disk_excluded = call(reg, 'SlsCompressorRun', json.encode({action = 'run'}))
+assert(not disk_excluded.success and tostring(disk_excluded.error):find('exclusion', 1, true),
+  'run must reload exclusions from disk before starting dedupe')
+disk_settings({compress = false, dedupe = false, excluded = {}})
+assert(not call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success,
+  'run must reload operation flags from disk')
+disk_settings({compress = false, dedupe = true, excluded = {}})
 assert(call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success, 'dedupe-only run refused')
 local dedupe_only = wait_for(reg, function(state) return state.job and not state.job.running end)
 assert(dedupe_only.job.log:find('ARGS: --dedupe', 1, true), 'dedupe-only must run --dedupe')

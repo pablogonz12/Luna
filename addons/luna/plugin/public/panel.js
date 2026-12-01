@@ -2057,13 +2057,13 @@
       } catch (error) { showError(body, error); }
     }
 
-    async function startJob(body, action) {
+    async function startJob(body, action, includeLarge) {
       confirmAction = null;
       cancelArmed = false;
       pendingAction = { action: action, at: Date.now() / 1000 };
       paint();
       try {
-        await rpc(w, 'SlsCompressorRun', { raw: JSON.stringify({ action: action }) });
+        await rpc(w, 'SlsCompressorRun', { raw: JSON.stringify({ action: action, includeLarge: includeLarge === true }) });
         startJobPolling();
         await refresh();
       } catch (error) {
@@ -2129,7 +2129,7 @@
       const settings = (compressor && compressor.settings) || {};
       const target = settings.compress && settings.dedupe ? 'ZSTD compression + deduplication'
         : settings.compress ? 'ZSTD compression (deduplication stays for a later pass)'
-        : 'a whole-library deduplication pass (the exclude list does not apply to this mode)';
+        : 'a whole-library deduplication pass (unavailable while exclusions are set)';
       const count = settings.compress && settings.dedupe
         ? (Number(plan.compress || 0) + Number(plan.dedupe || 0))
         : settings.compress ? Number(plan.compress || 0) : 0;
@@ -2166,6 +2166,17 @@
         if (!compressor || compressor.rescan || (compressor.job && compressor.job.running)) return;
         startJob(body, 'run');
       };
+      if (settingsForLargeRun()) {
+        const large = document.createElement('button');
+        large.className = 'sls-luna-btn secondary';
+        large.textContent = 'Include large games for this run';
+        large.disabled = start.disabled;
+        large.onclick = () => {
+          if (!compressor || compressor.rescan || (compressor.job && compressor.job.running)) return;
+          startJob(body, 'run', true);
+        };
+        row.appendChild(large);
+      }
       const back = document.createElement('button');
       back.className = 'sls-luna-btn secondary';
       back.textContent = 'Back';
@@ -2173,6 +2184,12 @@
       row.append(start, back);
       box.append(title, detail, row);
       return box;
+    }
+
+    function settingsForLargeRun() {
+      const settings = (compressor && compressor.settings) || {};
+      return settings.compress && Number(settings.maxSizeGb) > 0
+        && Number((compressor.plan || {}).overSize) > 0;
     }
 
     // What the tool last printed, turned into position and, when the line
@@ -2381,6 +2398,18 @@
         + (ceilingGb > 0 ? ', only games under ' + ceilingGb + ' GB' : ', no size ceiling')
         + '. Pending counts come from the last scan.';
       body.appendChild(filters);
+      if (ceilingGb > 0 && Number(plan.overSize) > 0 && settings.compress) {
+        const limit = document.createElement('p');
+        limit.className = 'sls-luna-note';
+        limit.textContent = Number(plan.overSize) + ' games over the ' + ceilingGb
+          + ' GB limit would be skipped. ';
+        const link = document.createElement('button');
+        link.className = 'sls-luna-btn secondary';
+        link.textContent = 'Change size limit';
+        link.onclick = () => { compressorTab = 'settings'; paint(); };
+        limit.appendChild(link);
+        body.appendChild(limit);
+      }
 
       const scanLine = document.createElement('p');
       scanLine.className = 'sls-luna-note';
@@ -2766,7 +2795,10 @@
       summary.className = 'sls-luna-note';
       summary.innerHTML = '<strong>' + games.length + ' installed games</strong>. '
         + excluded.size + ' excluded, ' + (ceilingGb > 0 ? 'only under ' + ceilingGb + ' GB' : 'no size ceiling')
-        + '. Toggling a game here never writes to it.';
+        + '. New exclusions apply to one path. Legacy name exclusions still protect every matching copy. '
+        + 'Removing one allows all matching copies unless separately excluded by path. '
+        + 'The external CLI may exclude other copies with the same name.'
+        + ' Toggling a game here never writes to it.';
       body.appendChild(summary);
 
       compressSearch.value = compressorQuery;
@@ -2796,12 +2828,14 @@
           game.size_display || '',
           game.dedupe_pending ? 'dedupe pending' : '',
           game.community_hint_pct ? 'hint ~' + game.community_hint_pct + '%' : '',
+          game.path || 'path unavailable',
+          excluded.has(game.name) ? 'legacy name exclusion (all matching copies)' : '',
         ].filter(Boolean).join(' \u00b7 ');
         text.append(name, sub);
         // When a queue exists, each row carries its own state and mini bar:
         // green when done, blue while running (with the live percentage), red
         // when it failed, dim when still pending.
-        const queueEntry = queue ? (queueByPath[game.path] || queueByName[game.name]) : null;
+        const queueEntry = queue ? (game.path ? queueByPath[game.path] : queueByName[game.name]) : null;
         let mini = null;
         let chip = null;
         if (queueEntry) {
@@ -2822,17 +2856,32 @@
           chip.textContent = state === 'done' && Number(queueEntry.saved) > 0
             ? 'done \u00b7 saved ' + formatSize(queueEntry.saved, 'bytes') : state;
         }
-        const excludedNow = excluded.has(game.name);
+        const legacyExcluded = excluded.has(game.name);
+        const excludedNow = legacyExcluded || excluded.has(game.path);
         const box = document.createElement('div');
         box.className = 'sls-luna-switch' + (excludedNow ? ' on' : '');
         box.appendChild(document.createElement('span'));
-        box.onclick = () => {
-          const next = listOf(settings.excluded).filter(entry => entry !== game.name);
-          if (!excludedNow) next.push(game.name);
-          saveSettings({ excluded: next }, body);
-        };
+        if (legacyExcluded || !game.path || !game.path.startsWith('/')) {
+          box.title = legacyExcluded ? 'Legacy name exclusion protects all matching copies' : 'A valid path is required';
+          box.style.opacity = '.5';
+        } else {
+          box.onclick = () => {
+            const next = listOf(settings.excluded).filter(entry => entry !== game.path);
+            if (!excludedNow) next.push(game.path);
+            saveSettings({ excluded: next }, body);
+          };
+        }
         const parts = [text];
         if (mini) parts.push(mini, chip);
+        if (legacyExcluded) {
+          const remove = document.createElement('button');
+          remove.className = 'sls-luna-btn secondary';
+          remove.textContent = 'Remove name exclusion (all copies)';
+          remove.onclick = () => saveSettings({
+            excluded: listOf(settings.excluded).filter(entry => entry !== game.name),
+          }, body);
+          parts.push(remove);
+        }
         parts.push(box);
         row.append(...parts);
         body.appendChild(row);
