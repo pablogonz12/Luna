@@ -140,6 +140,34 @@ T.test("chunked large frame preserves surrounding messages without recopying its
   T.eq(final[1].payload, bytes .. "end"); T.eq(final[2].opcode, ws.OP_PING)
 end)
 
+T.test("chunked 512 KiB frame keeps Lua heap growth bounded", function()
+  local data = string.rep(string.rep("abcdefghijklmnop", 256), 128)
+  local wire = ws.encode(ws.OP_BINARY, data, { mask = false })
+  local p = ws.parser()
+  local gc = collectgarbage
+  local running = gc("isrunning")
+  if running then gc("collect") end
+  gc("stop")
+  local ok, seen, received, kib = pcall(function()
+    local before = gc("count")
+    local count, last = 0, nil
+    for i = 1, #wire, 4096 do
+      local msgs = assert(p:feed(wire:sub(i, i + 4095)))
+      count = count + #msgs
+      if #msgs > 0 then last = msgs[#msgs] end
+    end
+    return count, last, gc("count") - before
+  end)
+  gc(running and "restart" or "stop")
+  T.ok(ok, tostring(seen))
+  T.eq(seen, 1)
+  T.eq(received.opcode, ws.OP_BINARY)
+  T.ok(received.payload == data, "chunked payload must round-trip")
+  -- No timings: bundled Lua measured about 2 MiB with GC paused. Recopying
+  -- the whole unfinished frame after every read takes about 34 MiB.
+  T.ok(kib < 8192, ("512 KiB frame grew the paused-GC Lua heap by %.0f KiB"):format(kib))
+end)
+
 T.test("real socket.lua receive(n) consumes partial on timeout", function()
   package.loaded["luna_core"] = nil
   local feeds = { "abc", "def" }
