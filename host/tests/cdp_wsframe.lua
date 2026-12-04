@@ -168,6 +168,98 @@ T.test("chunked 512 KiB frame keeps Lua heap growth bounded", function()
   T.ok(kib < 8192, ("512 KiB frame grew the paused-GC Lua heap by %.0f KiB"):format(kib))
 end)
 
+T.test("chunked unmasked message preserves following frames and close", function()
+  local data = string.rep("\0abc\255", 16000)
+  local frame = ws.encode(ws.OP_BINARY, data, { mask = false })
+  local next_frame = ws.encode(ws.OP_TEXT, "tail", { mask = false })
+  local ping = ws.encode(ws.OP_PING, "p", { mask = false })
+  local close = ws.encode(ws.OP_CLOSE, "\3\232", { mask = false })
+  -- Split within the length header, exactly after it, and after some payload.
+  -- A preceding frame keeps the initial parser position away from byte one.
+  for _, cut in ipairs({1, 7, 10, 4096}) do
+    local p = ws.parser()
+    local first = assert(p:feed(ping .. frame:sub(1, cut)))
+    T.eq(#first, 1); T.eq(first[1].opcode, ws.OP_PING)
+    T.eq(#assert(p:feed(frame:sub(cut + 1, 16384))), 0)
+    T.eq(#assert(p:feed("")), 0)
+    local completed = assert(p:feed(frame:sub(16385) .. ping .. next_frame:sub(1, 1)))
+    T.eq(#completed, 2)
+    T.eq(completed[1].opcode, ws.OP_BINARY); T.ok(completed[1].payload == data)
+    T.eq(completed[2].opcode, ws.OP_PING); T.eq(completed[2].payload, "p")
+    local trailing = assert(p:feed(next_frame:sub(2) .. close))
+    T.eq(#trailing, 2)
+    T.eq(trailing[1].opcode, ws.OP_TEXT); T.eq(trailing[1].payload, "tail")
+    T.eq(trailing[2].opcode, ws.OP_CLOSE); T.eq(trailing[2].payload, "\3\232")
+  end
+end)
+
+T.test("coalesced large messages keep order when the following body is partial", function()
+  local text = string.rep("abcdefgh", 1024)
+  local binary = string.rep("\0\255", 8192)
+  local one = ws.encode(ws.OP_TEXT, text, { mask = false })
+  local two = ws.encode(ws.OP_BINARY, binary, { mask = false })
+  local p = ws.parser()
+  T.eq(#assert(p:feed(one:sub(1, 1024))), 0)
+  local first = assert(p:feed(one:sub(1025) .. two:sub(1, 2048)))
+  T.eq(#first, 1); T.eq(first[1].opcode, ws.OP_TEXT); T.ok(first[1].payload == text)
+  local second = assert(p:feed(two:sub(2049)))
+  T.eq(#second, 1); T.eq(second[1].opcode, ws.OP_BINARY); T.ok(second[1].payload == binary)
+end)
+
+T.test("large chunked frames preserve fragment and terminal limit checks", function()
+  local data = string.rep("a", 9216)
+  local other = ws.encode(ws.OP_TEXT, data, { mask = false })
+  local fragmented = ws.encode(ws.OP_TEXT, data, { mask = false, fin = false })
+  local ending = ws.encode(ws.OP_CONT, "b", { mask = false })
+  local p = ws.parser({ max_message = #data + 1 })
+  T.eq(#assert(p:feed(fragmented:sub(1, 21))), 0)
+  local joined = assert(p:feed(fragmented:sub(22) .. ending))
+  T.eq(#joined, 1); T.eq(joined[1].opcode, ws.OP_TEXT); T.ok(joined[1].payload == data .. "b")
+
+  local nested = ws.parser()
+  T.eq(#assert(nested:feed(ws.encode(ws.OP_TEXT, "first", { mask = false, fin = false }))), 0)
+  T.eq(#assert(nested:feed(other:sub(1, 17))), 0)
+  local msg, err = nested:feed(other:sub(18))
+  T.eq(msg, nil); T.eq(err, "new message inside fragmented one")
+
+  -- A valid following frame that is over this parser's configured limit must
+  -- still reject the whole feed, even after completing the previous frame.
+  local limited = ws.parser({ max_message = #data })
+  local too_large = ws.encode(ws.OP_TEXT, data .. "b", { mask = false })
+  T.eq(#assert(limited:feed(other:sub(1, 17))), 0)
+  local valid, failure = limited:feed(other:sub(18) .. too_large:sub(1, 4))
+  T.eq(valid, nil); T.eq(failure, "frame too large")
+  local later, sticky = limited:feed(other)
+  T.eq(later, nil); T.eq(sticky, failure)
+end)
+
+T.test("final unmasked feed does not copy the whole payload twice", function()
+  local data = string.rep(string.rep("abcdefghijklmnop", 256), 128)
+  local wire = ws.encode(ws.OP_BINARY, data, { mask = false })
+  local p, chunk = ws.parser(), 65536
+  local before_last = (#wire - 1) // chunk * chunk
+  for i = 1, before_last, chunk do
+    T.eq(#assert(p:feed(wire:sub(i, i + chunk - 1))), 0)
+  end
+  local final = wire:sub(before_last + 1)
+  local gc = collectgarbage
+  local running = gc("isrunning")
+  if running then gc("collect") end
+  gc("stop")
+  local ok, messages, kib = pcall(function()
+    local before = gc("count")
+    local messages = assert(p:feed(final))
+    return messages, gc("count") - before
+  end)
+  gc(running and "restart" or "stop")
+  T.ok(ok, tostring(messages))
+  T.eq(#messages, 1); T.eq(messages[1].opcode, ws.OP_BINARY)
+  T.ok(messages[1].payload == data, "chunked payload must round-trip")
+  -- The unchanged bundled Lua copy+slice path uses about 1024 KiB here.
+  -- Allow ample headroom above the one 512 KiB payload, but not a second copy.
+  T.ok(kib < 768, ("final 512 KiB payload feed allocated %.0f KiB"):format(kib))
+end)
+
 T.test("real socket.lua receive(n) consumes partial on timeout", function()
   package.loaded["luna_core"] = nil
   local feeds = { "abc", "def" }

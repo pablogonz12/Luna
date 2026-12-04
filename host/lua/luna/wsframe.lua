@@ -171,23 +171,32 @@ end
 -- included, data frames reassembled) or nil,err on protocol violation.
 function Parser:feed(data)
   if self.dead then return nil, self.dead end
-  local buf
+  local buf, msgs = nil, {}
   local pending = self.pending_frame
   if pending then
-    pending.need = pending.need - #data
-    if pending.need > 0 then
+    local need = pending.need
+    if #data < need then
+      pending.need = need - #data
       keep_piece(pending, data)
-      return {}
+      return msgs
     end
     local blocks = pending.blocks
     table.move(pending.tail, 1, #pending.tail, #blocks + 1, blocks)
-    blocks[#blocks + 1] = data -- may also contain subsequent frames
-    buf = table.concat(blocks)
+    if pending.payload_op then
+      -- Only the validated payload was staged. Assemble it once and feed any
+      -- trailing bytes back through the normal header/dispatch logic below.
+      local trailing = #data > need
+      blocks[#blocks + 1] = trailing and data:sub(1, need) or data
+      msgs[1] = { opcode = pending.payload_op, payload = table.concat(blocks) }
+      buf = trailing and data:sub(need + 1) or ""
+    else
+      blocks[#blocks + 1] = data -- may also contain subsequent frames
+      buf = table.concat(blocks)
+    end
     self.pending_frame = nil
   else
     buf = self.buf .. data
   end
-  local msgs = {}
   local pos = 1
   while true do
     if #buf - pos + 1 < 2 then break end
@@ -214,7 +223,14 @@ function Parser:feed(data)
     if need > 0 then
       if len >= BLOCK then
         local p = { need = need, blocks = {}, tail = {}, tail_len = 0 }
-        keep_piece(p, pos == 1 and buf or buf:sub(pos))
+        if fin and not masked and not self.frag_op and (op == M.OP_TEXT or op == M.OP_BINARY) then
+          -- A complete message with validated header/length and no mask or
+          -- fragment state. Discard its header before storing any body bytes.
+          p.payload_op = op
+          keep_piece(p, buf:sub(pos + hlen))
+        else
+          keep_piece(p, pos == 1 and buf or buf:sub(pos))
+        end
         self.pending_frame, self.buf = p, ""
         return msgs
       end
