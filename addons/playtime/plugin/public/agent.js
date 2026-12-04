@@ -363,7 +363,7 @@
     }
     async start(id) {
       if(this.active.has(id))return false;
-      const entry={sid:this.newSessionId(id),wall:this.now(),mono:this.mono(),started:false,busy:Promise.resolve(),closing:false,ack:0};
+      const entry={sid:this.newSessionId(id),wall:this.now(),mono:this.mono(),started:false,busy:Promise.resolve(),closing:false,ack:0,pending:null};
       this.active.set(id,entry);
       entry.busy=this.send({kind:'start',id,sid:entry.sid,title:this.title(id)},entry)
         .then(result => {entry.started=true;return result;});
@@ -379,7 +379,10 @@
     async record(id,kind) {
       const entry=this.active.get(id);if(!entry)return false;
       if (kind==='pulse' && entry.closing) return false;
-      if (kind==='stop') entry.closing=true;
+      if (kind==='stop' && !entry.closing) {
+        entry.closing=true;
+        entry.stoppedAt={wall:this.now(),mono:this.mono()};
+      }
       const run=async()=>{
         // A pulse already queued behind Stop must never resurrect the session.
         if (this.active.get(id)!==entry) return false;
@@ -389,12 +392,22 @@
           // No time is counted before a start was acknowledged.
           entry.wall=this.now();entry.mono=this.mono();
         }
-        const wall=Math.max(0,(this.now()-entry.wall)/1000);
-        const mono=(this.mono()-entry.mono)/1000;
-        const elapsed=Math.max(0,Math.min(30,wall,Number.isFinite(mono)&&mono>=0?mono:wall));
-        await this.send({kind,id,sid:entry.sid,elapsed},entry);
-        entry.wall=this.now();entry.mono=this.mono();
-        if(kind==='stop')this.active.delete(id);
+        if(!entry.pending){
+          const wallNow=kind==='stop'?entry.stoppedAt.wall:this.now();
+          const monoNow=kind==='stop'?entry.stoppedAt.mono:this.mono();
+          const wall=(wallNow-entry.wall)/1000,mono=(monoNow-entry.mono)/1000;
+          // A long gap or disagreeing clocks may include sleep or an outage.
+          // Do not guess how much of it was actually played.
+          const elapsed=Number.isFinite(wall)&&Number.isFinite(mono)&&wall>=0&&mono>=0&&
+            wall<=30&&mono<=30&&Math.abs(wall-mono)<=2?Math.min(wall,mono):0;
+          entry.pending={kind,id,sid:entry.sid,elapsed};
+          entry.wall=wallNow;entry.mono=monoNow;
+        }
+        const pending=entry.pending;
+        await this.send(pending,entry);
+        entry.pending=null;
+        if(pending.kind==='stop'){this.active.delete(id);return true;}
+        if(kind==='stop')return run();
         return true;
       };
       entry.busy=entry.busy.catch(()=>{}).then(run);
@@ -406,11 +419,10 @@
         this.fail(e);
         // A failed stop RPC remains retryable by a later stop event. A failed
         // pulse does not mark the session stopped.
-        if(kind==='stop') entry.closing=false;
         return false;
       }
     }
-    async pulse(){for(const id of [...this.active.keys()])await this.record(id,'pulse');}
+    async pulse(){for(const [id,entry] of [...this.active])await this.record(id,entry.closing?'stop':'pulse');}
     async stop(id){return this.record(id,'stop');}
   }
   function bootAgent(w) {

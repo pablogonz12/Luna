@@ -268,6 +268,20 @@ local function sanitize_own(obj,account)
     local seq=finite(obj.acked[order[i]],0,1e15)
     if seq then own.acked[order[i]]=seq;own.ackOrder[#own.ackOrder+1]=order[i] end
   end
+  -- Active sessions are local to this contribution. Restore their sequence
+  -- so a backend restart can accept the next heartbeat without replaying
+  -- already committed time. No time is inferred from these timestamps.
+  for k,v in pairs(type(obj.active)=='table' and obj.active or {}) do
+    if valid_id(k) and type(v)=='table' and type(v.sid)=='string'
+      and #v.sid>=1 and #v.sid<=64 and v.sid:match('^[%w%-%._]+$') then
+      local started=finite(v.timestamp,0,1e12)
+      local seen=finite(v.lastSeen,0,1e12) or started
+      local seq=finite(v.seq,0,1e15)
+      if started and seen and seq and seq==math.floor(seq) then
+        own.active[tostring(tonumber(k))]={sid=v.sid,seq=seq,timestamp=started,lastSeen=seen}
+      end
+    end
+  end
   return own
 end
 -- Canonical content fingerprint of a contribution. Used to tell an identical
@@ -2052,7 +2066,10 @@ function M.register(registry)
         local current=data.active[k]
         -- Keep the committed sequence on a replayed start. Resetting it would
         -- make the next pulse look new and count an already counted interval.
-        if not current or current.sid~=sid then data.active[k]={sid=sid,seq=0,timestamp=os.time()} end
+        if not current or current.sid~=sid then
+          local now=os.time()
+          data.active[k]={sid=sid,seq=0,timestamp=now,lastSeen=now}
+        end
         local entry=game(id)
         if type(obj.title)=='string' and #obj.title<=160 and obj.title~='' then entry.title=obj.title end
         entry.lastPlayed=os.time()
@@ -2067,6 +2084,7 @@ function M.register(registry)
       daily[day]=math.min(MAX_SECONDS,(daily[day] or 0)+elapsed)
       if elapsed>0 then log_pulse(id,elapsed,os.time()) end
       current.seq=seq
+      current.lastSeen=os.time()
       if obj.kind=='stop' then
         data.active[k]=nil
         remember_ack(data,sid,seq)

@@ -60,7 +60,7 @@
     "playtime": {
       "files": {
         "backend/main.lua": {
-          "sha256": "32636c33c7d74d4abbdfcab84cd9c6044bd1fc5818971b87096db6b4ee989399",
+          "sha256": "d12ecf65757653f0c22079d04652b0175a97ffdbcaed5408bb39cd26dcfdbc59",
           "source_path": "plugin/backend/main.lua"
         },
         "plugin.json": {
@@ -68,7 +68,7 @@
           "source_path": "plugin/plugin.json"
         },
         "public/agent.js": {
-          "sha256": "dd7fd16d9b9342f70aaa1aec726044bfe640d0aa7e88bb03a51b4f1f090b24fe",
+          "sha256": "d9085efa125b86342ba1f03d2aba578d4b85f6a88833be092eee1c4c842f1767",
           "source_path": "plugin/public/agent.js"
         },
         "public/panel.js": {
