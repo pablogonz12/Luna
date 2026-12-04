@@ -849,14 +849,18 @@
       if (toggle.textContent !== action) toggle.textContent = action;
     }
 
-    /** Marks every tile whose appid(s) are all followed. */
+    /** Keep the marker in sync with each tile's current app IDs. */
     function sweep() {
       if (state.show || !state.followed) return;
       let count = 0;
       for (const tile of document.querySelectorAll('[data-ds-appid]')) {
         const attr = String(tile.getAttribute('data-ds-appid') || '');
         const ids = attr.split(',').map(part => part.trim()).filter(part => /^\d+$/.test(part));
-        if (!ids.length || !ids.every(id => state.followed.has(id))) continue;
+        if (!ids.length || !ids.every(id => state.followed.has(id))) {
+          // The Store may reuse a previously hidden node for a different game.
+          if (tile.getAttribute(STORE_HIDDEN_ATTR) != null) tile.removeAttribute(STORE_HIDDEN_ATTR);
+          continue;
+        }
         if (tile.getAttribute(STORE_HIDDEN_ATTR) == null) tile.setAttribute(STORE_HIDDEN_ATTR, '');
         count += 1;
       }
