@@ -840,13 +840,13 @@
       }
       const label = chip.children[0];
       const toggle = chip.children[1];
-      if (state.show) {
-        label.innerHTML = 'Luna: showing every tile';
-        toggle.textContent = 'hide again';
-      } else {
-        label.innerHTML = 'Luna hides <b>' + count + '</b> followed game' + (count === 1 ? '' : 's');
-        toggle.textContent = 'show';
-      }
+      const html = state.show ? 'Luna: showing every tile'
+        : 'Luna hides <b>' + count + '</b> followed game' + (count === 1 ? '' : 's');
+      const action = state.show ? 'hide again' : 'show';
+      // Replacing identical children notifies our body observer and schedules
+      // another full Store sweep. A settled chip must not mutate the page.
+      if (label.innerHTML !== html) label.innerHTML = html;
+      if (toggle.textContent !== action) toggle.textContent = action;
     }
 
     /** Marks every tile whose appid(s) are all followed. */
@@ -857,7 +857,7 @@
         const attr = String(tile.getAttribute('data-ds-appid') || '');
         const ids = attr.split(',').map(part => part.trim()).filter(part => /^\d+$/.test(part));
         if (!ids.length || !ids.every(id => state.followed.has(id))) continue;
-        if (!tile.getAttribute(STORE_HIDDEN_ATTR)) tile.setAttribute(STORE_HIDDEN_ATTR, '');
+        if (tile.getAttribute(STORE_HIDDEN_ATTR) == null) tile.setAttribute(STORE_HIDDEN_ATTR, '');
         count += 1;
       }
       if (count > 0 || document.getElementById('sls-luna-store-chip')) paintChip(count);
