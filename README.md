@@ -106,6 +106,25 @@ directories and is not removed. Restart Steam afterwards.
 
 After installing, restart Steam so the Luna menu entry appears.
 
+### Updating Luna
+
+First check [GitHub Releases](https://github.com/pablogonz12/Luna/releases):
+`--latest` uses the latest published bundle, not the code on `main`. If it
+does not include the version you want, or is not newer than your existing
+installation, wait for a published upgrade.
+
+Once a newer release is available, choose **Steam → Exit**, then run:
+
+```bash
+luna update --latest
+```
+
+This requires the GitHub CLI (`gh`). If the updater reports Lumen is still
+running, close it before retrying. It installs the newest verified published
+bundle without switching hosts or changing the Steam client build. A regular
+update does not require the `--lumen` installer option or a Steam client lock.
+Reopen Steam when the update finishes.
+
 ## Requirements
 
 - Linux with a **native Steam** install for the current user. Flatpak Steam is
