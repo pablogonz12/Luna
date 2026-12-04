@@ -503,6 +503,44 @@ assert(call(reg, 'SlsCompressorGet').settings.runOrder == 'largest', 'the run or
 assert(call(reg, 'SlsCompressorPutSettings', json.encode({
   compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
 })).success, 'dedupe-only settings refused')
+do
+  local path = data_dir .. '/settings.json'
+  local original = assert(read(path))
+  local function replace(raw)
+    local f = assert(io.open(path, 'wb'))
+    assert(f:write(raw))
+    assert(f:close())
+  end
+  -- Keep the registered settings cached as dedupe-only without exclusions.
+  -- These cases emulate a changed or unreadable file just before Run, without
+  -- invoking the compressor engine even if a future regression reaches spawn.
+  local function expect_refused(reason)
+    local execute = os.execute
+    os.execute = function(command)
+      assert(not tostring(command):find('--dedupe', 1, true), 'unsafe dedupe launch')
+      return execute(command)
+    end
+    local ok, refused = pcall(call, reg, 'SlsCompressorRun', json.encode({action = 'run'}))
+    os.execute = execute
+    assert(ok, refused)
+    assert(not refused.success and tostring(refused.error):find(reason, 1, true),
+      'dedupe-only should refuse an unverified or non-empty exclusion policy')
+  end
+  replace('{"compress":false,"dedupe":true,"excluded":["A"]}')
+  expect_refused('exclusions are set')
+  for _, raw in ipairs({
+    '{',
+    '{"compress":false,"dedupe":true}',
+    '{"compress":false,"dedupe":true,"excluded":null}',
+    '{"compress":true,"dedupe":true,"excluded":[]}',
+  }) do
+    replace(raw)
+    expect_refused('Could not verify')
+  end
+  assert(os.remove(path))
+  expect_refused('Could not verify')
+  replace(original)
+end
 assert(call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success, 'dedupe-only run refused')
 local dedupe_only = wait_for(reg, function(state) return state.job and not state.job.running end)
 assert(dedupe_only.job.log:find('ARGS: --dedupe', 1, true), 'dedupe-only must run --dedupe')

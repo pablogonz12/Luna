@@ -2095,8 +2095,17 @@ function M.register(registry)
       if not settings.dedupe then
         return response({success = false, error = 'Nothing is enabled: turn on compression or deduplication first'})
       end
-      -- Dedupe-only has no per-game command; the tool's library pass is the
-      -- maintenance path and the queue does not apply.
+      -- The whole-library tool cannot honor exclusions. Re-read the saved
+      -- policy under the job lock; cached or defaulted settings aren't proof
+      -- that no games were excluded. Other processes may edit it after launch.
+      local read_ok, saved = pcall(json.decode, read_text(SETTINGS) or '')
+      if not read_ok or type(saved) ~= 'table' or saved.compress ~= false or saved.dedupe ~= true
+        or type(saved.excluded) ~= 'table' or saved.excluded == json.null then
+        return response({success = false, error = 'Could not verify dedupe-only settings. Review and save Compressor settings.'})
+      end
+      if next(saved.excluded) ~= nil then
+        return response({success = false, error = 'Dedupe-only is unavailable while exclusions are set.'})
+      end
       local pid = spawn(tool, 'run', '--dedupe')
       if not pid then
         return response({success = false, error = 'Could not start the tool'})
@@ -2189,7 +2198,7 @@ function M.register(registry)
     return response({success = true, cancelled = true, pid = pid})
   end
 
-  for _, name in ipairs({'SlsCompressorGet', 'SlsCompressorAcceptSnapshots',
+  for _, name in ipairs({'SlsCompressorGet', 'SlsCompressorPutSettings', 'SlsCompressorAcceptSnapshots',
     'SlsCompressorRun', 'SlsCompressorCancel'}) do
     local handler = registry[name]
     registry[name] = function(raw)
