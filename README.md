@@ -31,7 +31,7 @@ The diagram below is `docs/img/architecture.svg`:
 | Presence | Available | Shows selected non-Steam activity to friends |
 | Compressor | Available | Runs and monitors Btrfs game-compression jobs; needs the separate [btrfs-game-compressor](https://github.com/pablogonz12/btrfs-game-compressor) tool |
 | SteamGridDB artwork | Beta | Right-click a game, then Change artwork: grid, wide, hero, logo and icon, with backup and restore |
-| Graphics | Beta, read-only | Reports GPU, driver, kernel, the `lsfg-vk` layer and OptiScaler installs; installs nothing |
+| Graphics | Beta, read-only | Reports GPU, driver, kernel and the `lsfg-vk` layer; detects OptiScaler and previews per-game core install targets without changing files |
 | HowLongToBeat | Available | Local cached times, a HowLongToBeat tab and library sort with capsule hours |
 | Health and diagnostics | Available | Installed versions against the pinned bundle, host and Steam paths, settings and data files, Copy diagnostics |
 | SteamOS Mode shortcuts | Available | Big Picture shortcuts per detected display; Gamescope is a separate system package |
@@ -105,6 +105,25 @@ presence settings, HowLongToBeat cache, preferences) lives outside the add-on
 directories and is not removed. Restart Steam afterwards.
 
 After installing, restart Steam so the Luna menu entry appears.
+
+### Updating Luna
+
+First check [GitHub Releases](https://github.com/pablogonz12/Luna/releases):
+`--latest` uses the latest published bundle, not the code on `main`. If it
+does not include the version you want, or is not newer than your existing
+installation, wait for a published upgrade.
+
+Once a newer release is available, choose **Steam → Exit**, then run:
+
+```bash
+luna update --latest
+```
+
+This requires the GitHub CLI (`gh`). If the updater reports Lumen is still
+running, close it before retrying. It installs the newest verified published
+bundle without switching hosts or changing the Steam client build. A regular
+update does not require the `--lumen` installer option or a Steam client lock.
+Reopen Steam when the update finishes.
 
 ## Requirements
 

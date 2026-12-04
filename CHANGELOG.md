@@ -5,11 +5,31 @@ Notable changes to the Luna bundle. Versions follow the `luna` add-on payload
 
 ## 0.15.3
 
-- **HowLongToBeat**: keep the improved title matching and flag uncertain times
-  instead of sorting by them. Background refresh is an explicit per-computer
-  choice, uses a bounded number of requests, keeps previous timings if a
-  recheck is inconclusive, and never refills entries you chose to Forget.
-- **Standalone host**: retry panel assets that fail during Steam startup.
+**Lumen and standalone**
+
+- **Store filter**: With **Hide followed games** enabled, Luna no longer keeps
+  rescanning an unchanged Store page.
+- **HowLongToBeat**: Improved title matching flags uncertain times and leaves
+  them out of sorting. Background refresh is off by default. On supported hosts,
+  enabling it sends a limited number of game titles to HowLongToBeat, including
+  at startup. The same opt-in applies to Lumen and standalone on this computer
+  and is not synced to other devices. Inconclusive rechecks keep previous
+  timings, and background refresh does not refill forgotten entries.
+- **Doctor**: Steam can stay open while `luna doctor` checks the installation.
+  Use `luna preflight` to check whether it is safe to install or uninstall.
+
+**Standalone only**
+
+- The host retries panel assets that fail during Steam startup and avoids
+  repeatedly copying incomplete WebSocket frames.
+- Doctor reports missing host files or a non-executable host, and flags a
+  stopped Luna host while Steam is open.
+
+**Update**: Wait until 0.15.3 or later is published and is newer than your
+installed version. Then exit Steam completely and run `luna update --latest`
+with the GitHub CLI (`gh`) installed. If Luna reports that Lumen is still
+running, close it before retrying. The update keeps the current host and Steam
+client build.
 
 ## 0.15.1 — 2026-11-29
 
