@@ -1893,6 +1893,57 @@ class LunaTestCase(unittest.TestCase):
         self.assertIn('loads add-ons directly', result.stdout)
         self.assertNotIn('bridge has not loaded', result.stdout)
 
+    def test_doctor_checks_standalone_health_with_steam_open_but_preflight_still_refuses(self):
+        shutil.rmtree(self.home / '.local/share/Lumen')
+        shutil.copytree(self.host_src, self.luna_home)
+        before = self.data_snapshot()
+        for running in ('steam,luna-host', 'steamwebhelper,luna-host'):
+            with self.subTest(running=running):
+                result = self.luna('doctor', running=running)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn('Quit Steam', result.stdout)
+                self.assertNotIn('REFUSALS', result.stdout)
+                self.assertIn('loads add-ons directly', result.stdout)
+                preflight = self.luna('preflight', running=running)
+                self.assertEqual(preflight.returncode, 2, preflight.stdout + preflight.stderr)
+                self.assertIn('Steam is running', preflight.stdout)
+        self.assertEqual(self.data_snapshot(), before)
+        self.assertNotRegex('\n'.join(self.systemctl_log()),
+                            r'(?m)^(?:pkill\b|--user (?:start|stop|restart|enable|disable)\b)')
+
+    def test_doctor_still_fails_for_an_incomplete_standalone_host(self):
+        shutil.rmtree(self.home / '.local/share/Lumen')
+        shutil.copytree(self.host_src, self.luna_home)
+        binary = self.luna_home / 'bin/luna-host'
+        binary.chmod(0o644)
+        not_executable = self.luna('doctor', running='steam,luna-host')
+        self.assertEqual(not_executable.returncode, 1, not_executable.stdout)
+        self.assertIn('not executable', not_executable.stdout)
+        self.assertNotIn('Quit Steam', not_executable.stdout)
+        binary.chmod(0o755)
+        (self.luna_home / 'lua/luna/boot.lua').unlink()
+        no_boot = self.luna('doctor')
+        self.assertEqual(no_boot.returncode, 1, no_boot.stdout)
+        self.assertIn('lua/luna/boot.lua', no_boot.stdout)
+        binary.unlink()
+        no_binary = self.luna('doctor')
+        self.assertEqual(no_binary.returncode, 1, no_binary.stdout)
+        self.assertIn('bin/luna-host', no_binary.stdout)
+
+    def test_lumen_doctor_distinguishes_running_processes_from_missing_host_files(self):
+        ok = self.luna('doctor', running='steam,lumen')
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertNotIn('pkill', ok.stdout)
+        self.assertNotIn('Quit Steam', ok.stdout)
+        preflight = self.luna('preflight', running='lumen')
+        self.assertEqual(preflight.returncode, 2, preflight.stdout)
+        self.assertIn('sidecar is still running', preflight.stdout)
+        (self.home / '.local/share/Lumen/luatools/backend/main.lua').unlink()
+        incomplete = self.luna('doctor', running='steam,lumen')
+        self.assertEqual(incomplete.returncode, 1, incomplete.stdout)
+        self.assertIn('LuaTools-Moon backend not found', incomplete.stdout)
+        self.assertNotIn('Quit Steam', incomplete.stdout)
+
     def test_old_v1_launcher_is_upgraded(self):
         launcher = self.home / '.local/bin/luna'
         launcher.parent.mkdir(parents=True)
