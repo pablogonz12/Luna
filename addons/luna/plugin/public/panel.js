@@ -2141,6 +2141,10 @@
 
     function runConfirmText(plan) {
       const settings = (compressor && compressor.settings) || {};
+      if (!settings.compress && settings.dedupe) {
+        return 'This runs <strong>whole-library deduplication</strong>. It does not use saved per-game exclusions or the size ceiling.'
+          + ' You can cancel from here while it runs.';
+      }
       const target = settings.compress && settings.dedupe ? 'ZSTD compression + deduplication'
         : settings.compress ? 'ZSTD compression (deduplication stays for a later pass)'
         : 'a whole-library deduplication pass (the exclude list does not apply to this mode)';
@@ -2391,9 +2395,13 @@
 
       const filters = document.createElement('p');
       filters.className = 'sls-luna-note';
-      filters.textContent = 'Filters: ' + excludedCount + ' game(s) excluded'
+      filters.textContent = 'Per-game queue filters: ' + excludedCount
+        + (excludedCount === 1 ? ' saved exclusion entry' : ' saved exclusion entries')
         + (ceilingGb > 0 ? ', only games under ' + ceilingGb + ' GB' : ', no size ceiling')
-        + '. Pending counts come from the last scan.';
+        + '. Queue counts come from the last scan.'
+        + (!settings.compress && settings.dedupe
+          ? ' Whole-library deduplication does not use saved per-game exclusions or the size ceiling. These counts do not estimate that pass.'
+          : '');
       body.appendChild(filters);
 
       const scanLine = document.createElement('p');
