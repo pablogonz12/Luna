@@ -2645,9 +2645,9 @@ test('store mode hides followed games when the backend switch is on',async()=>{
   assert.match(chip.children[0].innerHTML,/showing every tile/);
 });
 
-test('store filter settles after a real change without scheduling itself again',async()=>{
-  let notify, scans=0, marks=0;
-  const records=[], queued=[];
+test('store filter restores recycled tiles without resuming idle self-scans',async t=>{
+  let notify, scans=0, marks=0, unmarks=0;
+  const records=[], queued=[], intervals=[];
   const document=fakeDom(element=>{
     if(notify && element.parentNode && element.parentNode.id==='sls-luna-store-chip'){
       records.push({type:'childList',target:element});
@@ -2655,8 +2655,9 @@ test('store filter settles after a real change without scheduling itself again',
   });
   const tile=id=>{
     const node=document.createElement('a');
-    const set=node.setAttribute;
+    const set=node.setAttribute, remove=node.removeAttribute;
     node.setAttribute=(key,val)=>{if(key==='data-sls-luna-hidden')marks++;set(key,val);};
+    node.removeAttribute=key=>{if(key==='data-sls-luna-hidden')unmarks++;remove(key);};
     node.setAttribute('data-ds-appid',id);
     document.body.appendChild(node);
     return node;
@@ -2668,6 +2669,7 @@ test('store filter settles after a real change without scheduling itself again',
   w.fetch=async()=>({ok:true,json:async()=>({rgFollowedApps:[111,222]})});
   w.MutationObserver=class{constructor(fn){this.fn=fn;}observe(){notify=this.fn;}disconnect(){}};
   w.setTimeout=fn=>queued.push(fn);
+  w.setInterval=(fn,ms)=>intervals.push({fn,ms});
   // One debounce, then deliver the resulting child-list records as CEF would.
   // Never drain an unbounded queue: an idle filter must reach a fixed point.
   const tick=()=>{
@@ -2675,8 +2677,9 @@ test('store filter settles after a real change without scheduling itself again',
     queued.shift()();
     if(records.length)notify(records.splice(0));
   };
-  tile('111');
+  const original=tile('111');
   mount(w);
+  t.after(()=>w.__SlsLunaTeardown());
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(scans,1);
   assert.equal(marks,1);
@@ -2689,6 +2692,24 @@ test('store filter settles after a real change without scheduling itself again',
   assert.equal(queued.length,0,'unchanged chip children must not schedule another scan');
   assert.ok(scans<=3,'initial scan, external change, and at most one settling scan');
   assert.equal(marks,2,'already-hidden tiles must not be remarked on each pass');
+
+  // Reusing an element can change only its app-id attribute. The same 4 s
+  // fallback must restore both new tiles without adding an observer or a scan.
+  original.setAttribute('data-ds-appid','333');
+  added.setAttribute('data-ds-appid','222,333');
+  const beforeReuse=scans;
+  const safety=intervals.filter(timer=>timer.ms===4000);
+  assert.equal(safety.length,1);
+  safety[0].fn();
+  tick();
+  assert.equal(original.getAttribute('data-sls-luna-hidden'),undefined,'a recycled unfollowed game is visible');
+  assert.equal(added.getAttribute('data-sls-luna-hidden'),undefined,'a recycled mixed tile is visible');
+  assert.match(document.getElementById('sls-luna-store-chip').children[0].innerHTML,/<b>0<\/b>/);
+  if(queued.length)tick();
+  assert.equal(queued.length,0,'restoring recycled tiles settles again');
+  assert.ok(scans<=beforeReuse+2,'recycling uses one fallback scan and at most one settling scan');
+  assert.equal(marks,2,'restored tiles are not marked again');
+  assert.equal(unmarks,2,'each stale marker is removed exactly once');
 });
 
 test('store mode stays quiet when the switch is off or the page is search',async()=>{
