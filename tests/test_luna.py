@@ -1944,6 +1944,25 @@ class LunaTestCase(unittest.TestCase):
         self.assertIn('LuaTools-Moon backend not found', incomplete.stdout)
         self.assertNotIn('Quit Steam', incomplete.stdout)
 
+    def test_doctor_reports_a_stopped_standalone_host_only_while_steam_runs(self):
+        shutil.rmtree(self.home / '.local/share/Lumen')
+        shutil.copytree(self.host_src, self.luna_home)
+        before = self.data_snapshot()
+        for running in ('steam', 'steamwebhelper'):
+            with self.subTest(running=running):
+                result = self.luna('doctor', running=running)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('Steam is running but the standalone Luna host is not', result.stdout)
+                self.assertIn('systemctl --user is-active luna-host.service', result.stdout)
+                self.assertNotIn('Quit Steam', result.stdout)
+        for running in ('', 'steam,luna-host'):
+            with self.subTest(running=running):
+                result = self.luna('doctor', running=running)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn('Steam is running but the standalone Luna host is not', result.stdout)
+        self.assertEqual(self.data_snapshot(), before)
+        self.assertEqual(self.systemctl_log(), [])
+
     def test_old_v1_launcher_is_upgraded(self):
         launcher = self.home / '.local/bin/luna'
         launcher.parent.mkdir(parents=True)
