@@ -20,6 +20,7 @@
   const RPC_TIMEOUT = 15000;
   const BTN_ID = 'sls-luna-btn';
   const OVERLAY_ID = 'sls-luna-overlay';
+  const BETA_SWITCH_ID = 'sls-luna-beta-switch';
   // Backends differ on whether a list field arrives as an array, a single item
   // or a string; page builders must never throw on the shape.
   const asList = value => (Array.isArray(value) ? value : (value === null || value === undefined ? [] : [value]));
@@ -317,6 +318,8 @@
       '.sls-luna-switch span{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;',
       'transition:left .15s;}',
       '.sls-luna-switch.on span{left:23px;}',
+      '#' + BETA_SWITCH_ID + '{border:0;padding:0;}',
+      '#' + BETA_SWITCH_ID + ':focus-visible{outline:2px solid #8ab4f8;outline-offset:2px;}',
       '.sls-luna-stat{display:flex;gap:22px;flex-wrap:wrap;margin:6px 0 14px;}',
       '.sls-luna-stat div{min-width:96px;}',
       '.sls-luna-stat b{display:block;color:#fff;font-size:19px;font-weight:400;}',
@@ -6276,13 +6279,23 @@
       sub.textContent = 'Reveals pages that are still being built: the artwork picker (SteamGridDB) '
         + 'and, as they land, frame generation (lsfg-vk) and OptiScaler. They can be rough or incomplete.';
       text.append(name, sub);
-      const box = document.createElement('div');
+      const box = document.createElement('button');
+      box.id = BETA_SWITCH_ID;
+      box.type = 'button';
       box.className = 'sls-luna-switch' + (on ? ' on' : '');
+      box.setAttribute('role', 'switch');
+      box.setAttribute('aria-label', name.textContent);
+      box.setAttribute('aria-checked', String(on));
       box.appendChild(document.createElement('span'));
       box.onclick = () => {
+        const wasFocused = document.activeElement === box;
         setBetaFeatures(!on);
         betaNotice = null;
         repaintIfOpen();
+        if (wasFocused) {
+          const replacement = document.getElementById(BETA_SWITCH_ID);
+          if (replacement) replacement.focus();
+        }
       };
       row.append(text, box);
       body.appendChild(row);
