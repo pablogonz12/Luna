@@ -1,9 +1,8 @@
 -- SLS Luna backend: shell information and the local HowLongToBeat cache.
 --
--- Luna never queries HowLongToBeat on its own: the store below is filled by
--- user-triggered fetches (the game right-click action) or by manual overrides,
--- and is what the future Steam-UI surfacing (game-page stat cell, library sort)
--- reads from. Times are kept in seconds exactly as the site reports them.
+-- The local store is filled by explicit fetches, edits, or a separately
+-- opted-in bounded refresh. The panel and library sort read this cache.
+-- Times are kept in seconds exactly as the site reports them.
 --
 -- The store lives outside the add-on directory, next to the Playtime and
 -- Presence data, so reinstalling the add-on never touches it.
@@ -34,9 +33,20 @@ local data_dir = home .. '/.local/share/slssteam-integrations'
 local store_path = data_dir .. '/hltb.json'
 local library_path = data_dir .. '/hltb-library.json'
 local prefs_path = data_dir .. '/luna.json'
--- Consent stays on this host. The synced preferences are not a grant to
--- contact HowLongToBeat from any other installation.
-local hltb_auto_path = update_dir .. '/hltb-auto-refresh.json'
+-- Share one local decision across Luna and Lumen on this computer, outside
+-- both host migration trees and the synced add-on data. Do not fall back to
+-- host-local legacy JSON or restore consent from a backup.
+local function hltb_consent_path()
+  -- Use the same HOME path for both hosts, even if they have different
+  -- LUNA_HOME or XDG environment. Refuse missing, root or relative homes.
+  local path = home:gsub('/+$', '')
+  if path:sub(1, 1) ~= '/' or path:find('%c')
+    or (path .. '/'):find('/../', 1, true) or (path .. '/'):find('/./', 1, true) then return nil end
+  return path .. '/.local/state/luna/hltb-auto-refresh'
+end
+local hltb_auto_path = hltb_consent_path()
+local HLTB_CONSENT_ON = 'luna-hltb-auto-refresh-v1:on\n'
+local HLTB_CONSENT_OFF = 'luna-hltb-auto-refresh-v1:off\n'
 
 local INIT_URL = 'https://howlongtobeat.com/api/search/site/init?t='
 local SEARCH_URL = 'https://howlongtobeat.com/api/search/site'
@@ -3053,9 +3063,13 @@ function M.register(registry)
   local auto_seen, auto_count, next_rank = {}, 0, 1
   local auto_reserved, auto_requests, auto_paused = {}, 0, false
   local function auto_enabled()
-    -- Do not recover consent from a backup if this file is missing or damaged.
-    local state = read_json_small(hltb_auto_path)
-    return state ~= nil and state.enabled == true
+    if not hltb_auto_path then return false end
+    local handle = io.open(hltb_auto_path, 'rb')
+    if not handle then return false end
+    -- Accept only the complete versioned opt-in marker and bound the read.
+    local state = handle:read(#HLTB_CONSENT_ON + 1)
+    handle:close()
+    return state == HLTB_CONSENT_ON
   end
   local function cancel_auto(key, retry)
     auto_reserved[key] = nil
@@ -3069,10 +3083,14 @@ function M.register(registry)
       if not ok or type(settings) ~= 'table' or type(settings.enabled) ~= 'boolean' then
         return reply({ success = false, error = 'Send {enabled: true or false}.' })
       end
+      if not hltb_auto_path then
+        return reply({ success = false, error = 'Background refresh needs a valid home directory.' })
+      end
       if settings.enabled and not async_http() then
         return reply({ success = false, error = 'This host does not support background refresh.' })
       end
-      local wrote, saved = pcall(write_bytes, hltb_auto_path, json.encode({ enabled = settings.enabled }))
+      local marker = settings.enabled and HLTB_CONSENT_ON or HLTB_CONSENT_OFF
+      local wrote, saved = pcall(write_bytes, hltb_auto_path, marker)
       if not wrote or not saved then
         return reply({ success = false, error = 'Could not save your background refresh setting.' })
       end
@@ -3080,7 +3098,7 @@ function M.register(registry)
         for key in pairs(auto_reserved) do cancel_auto(key, true) end
       end
     end
-    return reply({ success = true, enabled = auto_enabled(), supported = async_http() })
+    return reply({ success = true, enabled = auto_enabled(), supported = hltb_auto_path ~= nil and async_http() })
   end
   local function take_auto_request()
     if not auto_enabled() or auto_paused or auto_requests >= 20 then return false end

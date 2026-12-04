@@ -1337,5 +1337,71 @@ do
   wire.start, wire.poll = nil, nil
 end
 
+-- Host cutover and rollback can copy host-local JSON without overwriting an
+-- existing copy. Neither those copies nor synced preferences grant consent.
+do
+  local fake_home = home .. '/consent-home'
+  local other_home = home .. '/consent-other-home'
+  local standalone = fake_home .. '/standalone'
+  local standalone_state, lumen_state = standalone .. '/state', fake_home .. '/.local/share/Lumen/sls-luna'
+  local shared_data = fake_home .. '/.local/share/slssteam-integrations'
+  local other_shared_data = other_home .. '/.local/share/slssteam-integrations'
+  local fs = require('fs')
+  for _, dir in ipairs({ standalone_state, lumen_state, shared_data, other_shared_data }) do
+    fs.create_directories(dir)
+  end
+  write_store_file(standalone_state .. '/hltb-auto-refresh.json', { enabled = true })
+  write_store_file(lumen_state .. '/hltb-auto-refresh.json', { enabled = true })
+  write_store_file(shared_data .. '/luna.json', { version = 1, hltb_auto_refresh = true })
+  write_store_file(other_shared_data .. '/luna.json', { version = 1, hltb_auto_refresh = true })
+
+  local function session(fake, host)
+    local getenv = os.getenv
+    os.getenv = function(key)
+      if key == 'HOME' then return fake end
+      if key == 'LUNA_HOME' then return host end
+      return getenv(key)
+    end
+    local ok, instance = pcall(dofile, repo .. '/addons/luna/plugin/backend/main.lua')
+    os.getenv = getenv
+    assert(ok, instance)
+    local endpoints = {}
+    instance.register(endpoints)
+    return {
+      get = function() return json.decode(endpoints.SlsHltbRefreshSettings()) end,
+      set = function(enabled)
+        return json.decode(endpoints.SlsHltbRefreshSettings(json.encode({ enabled = enabled })))
+      end,
+      reserve = function() return json.decode(endpoints.SlsHltbRefreshNext()).game end,
+    }
+  end
+
+  wire.start = function() error('consent settings must not make HTTP requests') end
+  wire.poll = function() error('consent settings must not poll HTTP requests') end
+  local legacy = session(fake_home, nil)
+  local native = session(fake_home .. '/', standalone)
+  assert(legacy.get().supported and native.get().supported)
+  assert(not legacy.get().enabled and not native.get().enabled, 'legacy and synced JSON must never opt in')
+  assert(not legacy.reserve() and not native.reserve())
+  assert(legacy.set(true).enabled and native.get().enabled, 'cutover must see the same local decision')
+  assert(not session(other_home, nil).get().enabled, 'synced preferences on another machine do not enable refresh')
+  assert(native.set(false).enabled == false and legacy.get().enabled == false)
+  assert(not session(fake_home, nil).get().enabled, 'rollback must not resurrect stale true consent')
+
+  local canonical = fake_home .. '/.local/state/luna/hltb-auto-refresh'
+  for _, damaged in ipairs({ 'luna-hltb-auto-refresh-v0:on\n', 'luna-hltb-auto-refresh-v1:on\ntrailing' }) do
+    local f = assert(io.open(canonical, 'wb'))
+    f:write(damaged)
+    f:close()
+    assert(not native.get().enabled, 'obsolete or damaged consent fails closed')
+  end
+  for _, invalid in ipairs({ '', '/', 'relative-home', fake_home .. '/../outside', fake_home .. '/.' }) do
+    local rejected = session(invalid, standalone)
+    assert(not rejected.get().supported and not rejected.get().enabled)
+    assert(not rejected.set(true).success, 'invalid HOME cannot store consent')
+  end
+  wire.start, wire.poll = nil, nil
+end
+
 print('Luna HLTB robustness OK: ' .. tostring(case_matched + case_refused) .. ' matching pairs, revalidation, '
   .. '.bak recovery, corrupt retention, atomic write, sync-conflict status/clean, health caps')

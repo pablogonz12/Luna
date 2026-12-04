@@ -33,9 +33,11 @@ host does not expose Lumen's bridge heartbeat, so attachment and count are unkno
 
 ### HowLongToBeat refresh
 
-The HLTB tests use fake HTTP. Check that background lookup is off without
-per-computer opt-in (including after a restart), and that opting out prevents
-new automatic requests and saves. Assert throttled retries, the session cap,
+The HLTB tests use fake HTTP. Background lookup stays off without an explicit
+per-computer opt-in, including when host migration folders contain older
+settings. Luna and Lumen share the same local decision outside their migration
+folders and synced preferences. Check that opting out prevents new automatic
+requests and saves, including after switching hosts. Assert throttled retries, the session cap,
 and preservation of manual, cached, forgotten, and unsaved data. File and
 cache types are still compatible with existing Luna data.
 
