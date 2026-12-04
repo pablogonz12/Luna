@@ -2336,6 +2336,28 @@ function M.register(registry)
   -- `pin` runs the standalone updater (safe while Steam is open: it only
   -- reads); queue/cancel write the pending file the timer consumes while
   -- Steam is closed. Nothing here touches a running Steam.
+  registry.SlsLunaOptiPreview = function(raw)
+    local ok, input = pcall(json.decode, tostring(raw or ''))
+    if not ok or type(input) ~= 'table' or type(input.appid) ~= 'string'
+      or #input.appid > 10 or not input.appid:match('^[1-9]%d*$')
+      or type(input.exe) ~= 'string' or #input.exe > 512 or input.exe:find('%c')
+      or not (input.loader == 'dxgi.dll' or input.loader == 'winmm.dll'
+        or input.loader == 'version.dll') then
+      return reply({ success = false, error = 'Enter a Steam app ID, game executable, and loader.' })
+    end
+    if bounded(2) == '' then
+      return reply({ success = false, error = 'Preview needs coreutils timeout; use luna optiscaler preview in a terminal.' })
+    end
+    local output, err = run_updater('optiscaler preview ' .. shq(input.appid)
+      .. ' ' .. shq('--exe=' .. input.exe) .. ' ' .. shq('--loader=' .. input.loader), 2)
+    if not output then return reply({ success = false, error = err }) end
+    local decoded, plan = pcall(json.decode, output)
+    if not decoded or type(plan) ~= 'table' then
+      return reply({ success = false, error = 'Could not read the OptiScaler preview. Update Luna’s tooling and try again.' })
+    end
+    return reply({ success = true, plan = plan })
+  end
+
   registry.SlsLunaSteam = function(raw)
     local ok, entry = pcall(json.decode, tostring(raw or ''))
     local action = (ok and type(entry) == 'table') and tostring(entry.action or '') or ''
@@ -2899,7 +2921,7 @@ function M.register(registry)
   -- An error inside any of the Luna handlers becomes a structured reply, so
   -- the page shows a reason instead of getting nothing back.
   for _, name in ipairs({ 'SlsLunaInfo', 'SlsLunaPrefsSet', 'SlsLunaHealth', 'SlsLunaHygiene', 'SlsLunaUpdate',
-      'SlsLunaSteam', 'SlsLunaHost', 'SlsLunaLumen', 'SlsLunaGradient', 'SlsLunaRepair',
+      'SlsLunaSteam', 'SlsLunaOptiPreview', 'SlsLunaHost', 'SlsLunaLumen', 'SlsLunaGradient', 'SlsLunaRepair',
       'SlsLunaRefresh', 'SlsLunaLaunchers' }) do
     local handler = registry[name]
     if type(handler) == 'function' then
