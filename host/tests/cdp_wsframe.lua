@@ -117,6 +117,29 @@ T.test("split at every byte, multi-frame chunks, big payloads", function()
   T.eq(#out, 1); T.ok(out[1].payload == mb)
 end)
 
+T.test("chunked large frame preserves surrounding messages without recopying its prefix", function()
+  local p = ws.parser()
+  local ping = ws.encode(ws.OP_PING, "p", { mask = false })
+  local bytes = string.rep("\0abc\255", 15000)
+  local frame = ws.encode(ws.OP_BINARY, bytes, { key = "1234", fin = false })
+  local tail = ws.encode(ws.OP_CONT, "end", { mask = false })
+  local leading = assert(p:feed(ping .. frame:sub(1, 1)))
+  T.eq(#leading, 1); T.eq(leading[1].opcode, ws.OP_PING)
+  -- Split the extended-length header, trickle tiny reads, then cross several
+  -- block boundaries. buf is header/small-frame scratch, not the growing body.
+  for i = 2, 1031 do T.eq(#assert(p:feed(frame:sub(i, i))), 0) end
+  for i = 1032, #frame - 1, 665 do
+    T.eq(#assert(p:feed(frame:sub(i, math.min(i + 664, #frame - 1)))), 0)
+    T.ok(#p.buf < 8192, "large partial body copied into flat scratch")
+  end
+  T.eq(#assert(p:feed("")), 0)
+  local middle = assert(p:feed(frame:sub(-1) .. ping .. tail:sub(1, 1)))
+  T.eq(#middle, 1); T.eq(middle[1].opcode, ws.OP_PING)
+  local final = assert(p:feed(tail:sub(2) .. ping))
+  T.eq(#final, 2); T.eq(final[1].opcode, ws.OP_BINARY)
+  T.eq(final[1].payload, bytes .. "end"); T.eq(final[2].opcode, ws.OP_PING)
+end)
+
 T.test("real socket.lua receive(n) consumes partial on timeout", function()
   package.loaded["luna_core"] = nil
   local feeds = { "abc", "def" }

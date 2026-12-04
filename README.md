@@ -134,10 +134,10 @@ tool from a checkout.
 
 | Command | Purpose |
 | --- | --- |
-| `luna preflight` | Read-only environment report, including the active host |
+| `luna preflight` | Check install readiness and report the active host. Can restore the configured Steam update block. |
 | `luna status` | What is installed and whether it matches the pinned payloads |
 | `luna status --live [--json]` | Read-only backend health, bridge attachment and whether the running host predates installed files |
-| `luna doctor` | Health report: host, Steam paths, update block, bridge, launch options |
+| `luna doctor` | Read-only health report for the selected host, Steam paths, update block, bridge and launch options. Steam can stay open; use `luna preflight` to check install readiness. |
 | `luna install [--dry-run] [--force]` | Install or repair the add-ons on the active host |
 | `luna uninstall [--only NAME]` | Remove Luna, or one add-on |
 | `luna verify [--sources]` | Verify manifest, payloads and drift |
