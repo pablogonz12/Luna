@@ -12,7 +12,7 @@ const {mount,RPC_TIMEOUT,buildRows,buildHltbRows,findMenubar,restoreMainView,pre
   dailyBars,weeklySentence,weekTop,minutesText}=require('../addons/luna/plugin/public/panel.js');
 const agentApi=require('../addons/luna/plugin/public/agent.js');
 
-function fakeDom(){
+function fakeDom(onContentWrite){
   const registry={};
   const created=[];
   const listeners={};
@@ -69,6 +69,7 @@ function fakeDom(){
     Object.defineProperty(element,'innerHTML',{
       get:()=>markup,
       set(value){
+        if(onContentWrite)onContentWrite(element);
         markup=String(value);
         ownText=markup.replace(/<svg[\s\S]*?<\/svg>/g,'').replace(/<[^>]*>/g,'');
         element.__resetChildren();
@@ -78,7 +79,7 @@ function fakeDom(){
       get:()=>element.children.length
         ? Array.from(element.children).map(child=>child.textContent).join('')
         : ownText,
-      set(value){ownText=String(value);markup='';element.__resetChildren();},
+      set(value){if(onContentWrite)onContentWrite(element);ownText=String(value);markup='';element.__resetChildren();},
     });
     Object.defineProperty(element,'innerText',{get:()=>element.textContent});
     created.push(element);
@@ -2479,6 +2480,52 @@ test('store mode hides followed games when the backend switch is on',async()=>{
   assert.equal(followedOnly.getAttribute('data-sls-luna-hidden'),undefined,
     'showing again must unmark every tile');
   assert.match(chip.children[0].innerHTML,/showing every tile/);
+});
+
+test('store filter settles after a real change without scheduling itself again',async()=>{
+  let notify, scans=0, marks=0;
+  const records=[], queued=[];
+  const document=fakeDom(element=>{
+    if(notify && element.parentNode && element.parentNode.id==='sls-luna-store-chip'){
+      records.push({type:'childList',target:element});
+    }
+  });
+  const tile=id=>{
+    const node=document.createElement('a');
+    const set=node.setAttribute;
+    node.setAttribute=(key,val)=>{if(key==='data-sls-luna-hidden')marks++;set(key,val);};
+    node.setAttribute('data-ds-appid',id);
+    document.body.appendChild(node);
+    return node;
+  };
+  const query=document.querySelectorAll;
+  document.querySelectorAll=selector=>{if(selector==='[data-ds-appid]')scans++;return query(selector);};
+  const {w}=fakeWindow(document,{prefs:{store_hide_followed:true}});
+  w.location={hostname:'store.steampowered.com',pathname:'/'};
+  w.fetch=async()=>({ok:true,json:async()=>({rgFollowedApps:[111,222]})});
+  w.MutationObserver=class{constructor(fn){this.fn=fn;}observe(){notify=this.fn;}disconnect(){}};
+  w.setTimeout=fn=>queued.push(fn);
+  // One debounce, then deliver the resulting child-list records as CEF would.
+  // Never drain an unbounded queue: an idle filter must reach a fixed point.
+  const tick=()=>{
+    assert.equal(queued.length,1);
+    queued.shift()();
+    if(records.length)notify(records.splice(0));
+  };
+  tile('111');
+  mount(w);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(scans,1);
+  assert.equal(marks,1);
+  const added=tile('222');
+  notify([{type:'childList',target:document.body,addedNodes:[added]}]);
+  tick();
+  assert.equal(added.getAttribute('data-sls-luna-hidden'),'');
+  assert.match(document.getElementById('sls-luna-store-chip').children[0].innerHTML,/<b>2<\/b>/);
+  if(queued.length)tick(); // A single follow-up after changing the visible count is fine.
+  assert.equal(queued.length,0,'unchanged chip children must not schedule another scan');
+  assert.ok(scans<=3,'initial scan, external change, and at most one settling scan');
+  assert.equal(marks,2,'already-hidden tiles must not be remarked on each pass');
 });
 
 test('store mode stays quiet when the switch is off or the page is search',async()=>{
