@@ -152,14 +152,43 @@ function M.parser(opts)
   }, Parser)
 end
 
+-- Tiny frames and split headers use buf. Once a larger frame's full wire
+-- length is known, retain its input chunks instead of copying its prefix on
+-- every socket read. Group tiny reads so metadata stays bounded as well.
+local BLOCK = 8192
+local function keep_piece(p, piece)
+  if #piece == 0 then return end
+  local tail = p.tail
+  tail[#tail + 1] = piece
+  p.tail_len = p.tail_len + #piece
+  if p.tail_len >= BLOCK then
+    p.blocks[#p.blocks + 1] = #tail == 1 and piece or table.concat(tail)
+    p.tail, p.tail_len = {}, 0
+  end
+end
+
 -- Feed bytes. Returns list of messages {opcode=, payload=} (control frames
 -- included, data frames reassembled) or nil,err on protocol violation.
 function Parser:feed(data)
   if self.dead then return nil, self.dead end
-  self.buf = self.buf .. data
+  local buf
+  local pending = self.pending_frame
+  if pending then
+    pending.need = pending.need - #data
+    if pending.need > 0 then
+      keep_piece(pending, data)
+      return {}
+    end
+    local blocks = pending.blocks
+    table.move(pending.tail, 1, #pending.tail, #blocks + 1, blocks)
+    blocks[#blocks + 1] = data -- may also contain subsequent frames
+    buf = table.concat(blocks)
+    self.pending_frame = nil
+  else
+    buf = self.buf .. data
+  end
   local msgs = {}
   local pos = 1
-  local buf = self.buf
   while true do
     if #buf - pos + 1 < 2 then break end
     local b1, b2 = buf:byte(pos, pos + 1)
@@ -181,7 +210,16 @@ function Parser:feed(data)
     if rsv ~= 0 then self.dead = "reserved bits set"; return nil, self.dead end
     local is_ctrl = op >= 8
     if is_ctrl and (not fin or len > 125) then self.dead = "bad control frame"; return nil, self.dead end
-    if #buf - pos + 1 < hlen + len then break end
+    local need = hlen + len - (#buf - pos + 1)
+    if need > 0 then
+      if len >= BLOCK then
+        local p = { need = need, blocks = {}, tail = {}, tail_len = 0 }
+        keep_piece(p, pos == 1 and buf or buf:sub(pos))
+        self.pending_frame, self.buf = p, ""
+        return msgs
+      end
+      break
+    end
     local payload = buf:sub(pos + hlen, pos + hlen + len - 1)
     if masked then payload = apply_mask(payload, buf:sub(pos + hlen - 4, pos + hlen - 1)) end
     pos = pos + hlen + len
