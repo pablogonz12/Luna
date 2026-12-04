@@ -2851,6 +2851,78 @@ test('a failed preference refresh never migrates from a cached snapshot',async t
   assert.equal(storage.get('slsLunaBeta'),'1','a stale read must not touch the local mirror either');
 });
 
+test('Settings announces unavailable and stale preferences, and Refresh restores confirmed choices',async t=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const missing=()=>JSON.stringify({success:true,version:'old'});
+  let unreadable=missing, finishInfo;
+  const {w,calls,prefs}=fakeWindow(document,{
+    prefs:{beta:false,hltb_order:'short',lumen_button:false,store_hide_followed:true,steam_gradient:false},
+    gate:fn=>fn==='SlsLunaInfo'&&unreadable?unreadable():null,
+  });
+  mount(w);
+  t.after(()=>{
+    if(finishInfo)finishInfo(missing());
+    w.__SlsLunaTeardown();
+  });
+  document.getElementById('sls-luna-btn').click();
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  await tick();
+  lunaCategoryTab(document,'Settings').onclick();
+  await tick();
+  const notice=()=>document.getElementById('sls-luna-prefs-read-status');
+  const status=notice();
+  const refresh=button(document,'Refresh');
+  assert.ok(status&&refresh,'Settings has a live region and a keyboard-operable retry');
+  assert.equal(status.getAttribute('role'),'status');
+  assert.match(status.textContent,/Could not read saved preferences.*Refresh to try again/);
+  assert.doesNotMatch(status.textContent,/out of date/,'cold failure must not invent a cached snapshot');
+
+  const switchOn=label=>{
+    const overlay=document.getElementById('sls-luna-overlay');
+    const row=findNode(overlay,node=>node.className==='sls-luna-row'&&textOf(node).includes(label));
+    const toggle=findNode(row,node=>(node.className||'').startsWith('sls-luna-switch'));
+    assert.ok(toggle,'missing preference toggle for '+label);
+    return toggle.className.includes(' on');
+  };
+  const settings=()=>[switchOn('Hide followed games in the store'),switchOn('Desktop-colour gradient')];
+  // Let an existing Refresh finish after returning from Playtime to Settings.
+  // The old page will not repaint this pane, and tab entry must not refetch.
+  const held=new Promise(resolve=>{finishInfo=resolve;});
+  unreadable=()=>held;
+  const reads=()=>calls.filter(call=>call.fn==='SlsLunaInfo').length;
+  const before=reads();
+  lunaCategoryTab(document,'Playtime').onclick();
+  const recovery=refresh.onclick();
+  await tick();
+  assert.equal(reads(),before+1);
+  lunaCategoryTab(document,'Settings').onclick();
+  await tick();
+  assert.match(status.textContent,/Could not read saved preferences/);
+  unreadable=null;
+  finishInfo(JSON.stringify({success:true,version:'current',prefs}));
+  await recovery;
+  assert.equal(reads(),before+1,'returning to Settings does not repeat the in-flight read');
+  assert.deepEqual(settings(),[true,false]);
+  assert.equal(status.textContent,'');
+
+  for(const failure of [()=>JSON.stringify({success:true,prefs:[]}),missing,
+    ()=>Promise.reject(Error('temporarily offline'))]){
+    unreadable=failure;
+    await refresh.onclick();
+    assert.equal(notice(),status,'the live region stays mounted across Settings refreshes');
+    assert.equal(button(document,'Refresh'),refresh,'Refresh remains in place for keyboard retry');
+    assert.match(status.textContent,/The choices shown may be out of date.*Refresh to try again/);
+    assert.deepEqual(settings(),[true,false],'bad reads must not replace the last verified choices with defaults');
+  }
+  unreadable=null;
+  Object.assign(prefs,{store_hide_followed:false,steam_gradient:true});
+  await refresh.onclick();
+  assert.deepEqual(settings(),[false,true]);
+  assert.equal(status.textContent,'','a successful retry clears the notice');
+  assert.equal(calls.filter(call=>call.fn==='SlsLunaPrefsSet').length,0,'status and retry add no writes');
+});
+
 test('the backend owns beta and the HLTB order, with localStorage as the mirror',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);

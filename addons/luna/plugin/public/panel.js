@@ -1062,6 +1062,7 @@
     const optiPreview = { fields: { appid: '', exe: '', loader: '' }, busy: false, lines: [] };
     const optiPreviewViews = new WeakMap();
     let lunaInfo = null;
+    let prefsReadConfirmed = false;
     let lunaHealth = null;
     let lunaUpdate = null;
     let lunaSteam = null;
@@ -2979,14 +2980,19 @@
     function visibleNav() {
       return NAV.filter(entry => !entry.beta || betaFeatures());
     }
+    function lunaPrefsSnapshot(info) {
+      const prefs = info && info.prefs;
+      return prefs && typeof prefs === 'object' && !Array.isArray(prefs) ? prefs : null;
+    }
+
     /* One-time: a choice that only existed locally (or on the other machine's
        localStorage) is pushed up once the backend has no value yet; afterwards
        the backend value is mirrored down so the agent keeps reading
        localStorage. Idempotent: refresh() runs it on every open. */
     async function migratePrefs() {
-      const prefs = lunaInfo && lunaInfo.prefs;
+      const prefs = lunaPrefsSnapshot(lunaInfo);
       // A missing or malformed snapshot is not a backend with unset choices.
-      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return;
+      if (!prefs) return;
       const patch = {};
       if (prefs.beta === undefined && localItem(BETA_KEY) === '1') patch.beta = true;
       if (prefs.hltb_order === undefined && localItem(HLTB_ORDER_KEY) === 'long') patch.hltb_order = 'long';
@@ -4840,6 +4846,8 @@
         addons: 'Add-ons',
         paths: 'Paths',
         settings: 'Settings',
+        prefsStale: 'Could not refresh preferences. The choices shown may be out of date. Select Refresh to try again.',
+        prefsUnavailable: 'Could not read saved preferences. The choices shown may not match your saved settings. Select Refresh to try again.',
         dataFiles: 'Data files',
         updates: 'Updates',
         steamClient: 'Steam client (update only from here)',
@@ -4936,6 +4944,8 @@
         addons: 'Complementos',
         paths: 'Rutas',
         settings: 'Ajustes',
+        prefsStale: 'No se pudieron actualizar las preferencias. Las opciones mostradas podrían estar desactualizadas. Pulsa Refresh para intentarlo de nuevo.',
+        prefsUnavailable: 'No se pudieron leer las preferencias guardadas. Las opciones mostradas podrían no coincidir con tus ajustes. Pulsa Refresh para intentarlo de nuevo.',
         dataFiles: 'Archivos de datos',
         updates: 'Actualizaciones',
         steamClient: 'Cliente Steam (actualizar solo desde aquí)',
@@ -7315,15 +7325,22 @@
       close.textContent = '\u2715';
       close.onclick = closeMenu;
       head.append(heading, viewLine, refreshButton, close);
+      // Keep this live region mounted when Settings repaints so a changed read
+      // status can be announced without moving focus off Refresh.
+      const prefsStatus = document.createElement('div');
+      prefsStatus.id = 'sls-luna-prefs-read-status';
+      prefsStatus.className = 'sls-luna-note';
+      prefsStatus.style.cssText = 'margin:0 24px;';
+      prefsStatus.setAttribute('role', 'status');
       const body = document.createElement('div');
       body.className = 'sls-luna-body';
-      main.append(head, body);
+      main.append(head, prefsStatus, body);
       win.append(side, main);
       node.appendChild(win);
       node.addEventListener('click', event => { if (event.target === node) closeMenu(); });
       document.body.appendChild(node);
       shell = { overlay: node, win: win, side: side, main: main, head: head, heading: heading,
-        viewNote: viewLine, refreshButton: refreshButton, body: body, title: title,
+        viewNote: viewLine, refreshButton: refreshButton, prefsStatus: prefsStatus, body: body, title: title,
         spacer: null, account: null };
       overlay = node;
       return shell;
@@ -7397,12 +7414,22 @@
       shell.side.appendChild(shell.account);
     }
 
+    function syncPrefsReadStatus() {
+      if (!shell) return;
+      const prefs = lunaPrefsSnapshot(lunaInfo);
+      const settingsT = prefs && prefs.lang === 'es' ? HEALTH_TEXT.es : HEALTH_TEXT.en;
+      const message = tab !== 'settings' || !rpcErrors.info ? ''
+        : (prefsReadConfirmed ? settingsT.prefsStale : settingsT.prefsUnavailable);
+      if (shell.prefsStatus.textContent !== message) shell.prefsStatus.textContent = message;
+    }
+
     /* Show a category. `fresh` rebuilds that page from current state (a paint
        after data landed); without it, a cached page is shown by toggling
        display and only the first visit builds anything. */
     function syncShell(fresh) {
       syncSidebar();
       shell.heading.textContent = TITLES[tab] || tab;
+      syncPrefsReadStatus();
       let entry = shellBodyCache.get(tab);
       if (!entry || fresh || entry.rev !== shellDataRev || !entry.node.parentNode) {
         const node = bodyNode(tab);
@@ -7565,14 +7592,30 @@
       },
       info: async () => {
         try {
-          lunaInfo = await rpc(w, 'SlsLunaInfo');
+          const out = await rpc(w, 'SlsLunaInfo');
+          if (!lunaPrefsSnapshot(out)) {
+            // An older or partial reply can still report Luna metadata, but
+            // it cannot replace the last confirmed preferences with defaults.
+            if (out && typeof out === 'object' && !Array.isArray(out)) {
+              lunaInfo = Object.assign({}, lunaInfo, out, { prefs: lunaPrefsSnapshot(lunaInfo) });
+            }
+            throw Error('Saved preferences snapshot is missing or malformed.');
+          }
+          lunaInfo = out;
+          prefsReadConfirmed = true;
           delete rpcErrors.info;
         } catch (error) {
           rpcErrors.info = errorText(error);
           lunaInfo = lunaInfo || {};
+          syncPrefsReadStatus();
           return; // A cached or failed read cannot authorize a migration write.
         }
         await migratePrefs();
+        // If another page opened this read and the user moved to Settings,
+        // that page's pass will not repaint it. Render the choices and clear
+        // the notice together, without starting another info request. A
+        // normal Settings Refresh already repaints at the end of its pass.
+        if (tab === 'settings' && current() && !tornDown && !refreshing.has('settings')) repaintIfOpen();
       },
       health: async () => {
         try {
