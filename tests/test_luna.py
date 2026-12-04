@@ -1904,12 +1904,26 @@ class LunaTestCase(unittest.TestCase):
                 self.assertNotIn('Quit Steam', result.stdout)
                 self.assertNotIn('REFUSALS', result.stdout)
                 self.assertIn('loads add-ons directly', result.stdout)
+                self.assertIn('Steam menu attachment: not verified by doctor.', result.stdout)
                 preflight = self.luna('preflight', running=running)
                 self.assertEqual(preflight.returncode, 2, preflight.stdout + preflight.stderr)
                 self.assertIn('Steam is running', preflight.stdout)
         self.assertEqual(self.data_snapshot(), before)
         self.assertNotRegex('\n'.join(self.systemctl_log()),
                             r'(?m)^(?:pkill\b|--user (?:start|stop|restart|enable|disable)\b)')
+
+    def test_standalone_preflight_does_not_claim_a_menu_when_only_the_host_runs(self):
+        shutil.rmtree(self.home / '.local/share/Lumen')
+        shutil.copytree(self.host_src, self.luna_home)
+        before = self.data_snapshot()
+        result = self.luna('preflight', running='luna-host')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('luna-host process is running', result.stdout)
+        self.assertNotIn('luna-host is serving', result.stdout)
+        self.assertIn('READY: preflight checks passed. Steam menu attachment was not checked.',
+                      result.stdout)
+        self.assertEqual(self.data_snapshot(), before)
+        self.assertEqual(self.systemctl_log(), [])
 
     def test_doctor_still_fails_for_an_incomplete_standalone_host(self):
         shutil.rmtree(self.home / '.local/share/Lumen')
