@@ -31,6 +31,16 @@ backend, unhealthy runtime, or stale sidecar exits 1; unavailable live
 observations alone do not change the disk-status exit code. The standalone
 host does not expose Lumen's bridge heartbeat, so attachment and count are unknown.
 
+### HowLongToBeat refresh
+
+The HLTB tests use fake HTTP. Background lookup stays off without an explicit
+per-computer opt-in, including when host migration folders contain older
+settings. Luna and Lumen share the same local decision outside their migration
+folders and synced preferences. Check that opting out prevents new automatic
+requests and saves, including after switching hosts. Assert throttled retries, the session cap,
+and preservation of manual, cached, forgotten, and unsaved data. File and
+cache types are still compatible with existing Luna data.
+
 ## On-device gates
 
 1. `preflight` reports the Steam root, manifest count, installed payload versions,

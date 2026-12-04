@@ -399,6 +399,7 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
   const channelsState=Object.assign({values:{lumen:'stable',plugin:'stable',slsteam_moon:'stable'},
     file:'/home/tester/.local/share/Lumen/update-channels.json',at:Math.floor(Date.now()/1000),
     output:'lumen stable'},channels||{});
+  let hltbAutoEnabled=false;
   const w={
     document,
     localStorage:{getItem:key=>storage.has(key)?storage.get(key):null,
@@ -473,6 +474,10 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
       if(fn==='SlsCompressorRun')return JSON.stringify({success:true,job:{action:payload.action,running:true}});
       if(fn==='SlsCompressorCancel')return JSON.stringify({success:true,cancelled:true});
       if(fn==='SlsHltbGet')return JSON.stringify(hltbState);
+      if(fn==='SlsHltbRefreshSettings'){
+        if(typeof payload.enabled==='boolean')hltbAutoEnabled=payload.enabled;
+        return JSON.stringify({success:true,enabled:hltbAutoEnabled,supported:true});
+      }
       if(fn==='SlsHltbFetch'){
         // The non-blocking backend answers 'pending' until the site replies.
         if(fetchPending&&(pendingSeen.get(payload.appid)||0)<fetchPending){
@@ -1491,6 +1496,25 @@ test('the HowLongToBeat page lists cached times, missing games and fetches on de
   assert.deepEqual(call.payload,{appid:620,name:'Portal 2'});
   assert.match(textOf(document.getElementById('sls-luna-overlay')),/1\.0 h story/,
     'the fetched row must show its times');
+});
+
+test('the HowLongToBeat page discloses background title sharing before opt-in',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {calls,storage,overlay}=await openHltbPage(document,{hltb:hltbFixture()});
+  assert.match(textOf(overlay),/sends a limited number of game titles to HowLongToBeat/);
+  const changes=()=>calls.filter(call=>call.fn==='SlsHltbRefreshSettings'&&'enabled' in call.payload);
+  assert.deepEqual(changes(),[],'opening the page must not enable refresh');
+  const enable=findNode(overlay,node=>node.textContent==='Enable background refresh');
+  assert.ok(enable&&!enable.disabled);
+  await enable.onclick();
+  assert.deepEqual(changes().map(call=>call.payload),[{enabled:true}]);
+  assert.ok(storage.get('slsLunaHltbAutoChanged'),'the agent is notified only after the backend save');
+  const disable=findNode(document.getElementById('sls-luna-overlay'),
+    node=>node.textContent==='Turn off background refresh');
+  assert.ok(disable&&!disable.disabled);
+  await disable.onclick();
+  assert.deepEqual(changes().map(call=>call.payload),[{enabled:true},{enabled:false}]);
 });
 
 test('a pending HowLongToBeat fetch is polled until the record arrives',async()=>{

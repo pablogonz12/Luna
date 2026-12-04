@@ -252,7 +252,37 @@ assert(backend.normalize('Ori & the Blind Forest') == 'ori and the blind forest'
   'an ampersand is the word "and"')
 assert(backend.normalize('The Witcher 3') == 'witcher 3', 'a leading article is not part of a title')
 assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
+assert(backend.normalize('Assassin’s Creed') == 'assassins creed', 'curly apostrophes fold away')
+assert(backend.normalize('猫のゲーム') == '猫のゲーム', 'UTF-8 title bytes must survive')
+assert(backend.normalize('猫のゲーム') ~= backend.normalize('犬のゲーム'), 'different titles must not collapse')
+do
+  local score, quality = backend.name_score('猫のゲーム', '犬のゲーム')
+  assert(not score or quality == 'weak', 'different non-Latin titles must not be a confident match')
+  assert(select(2, backend.name_score('猫咪', '猫咪 的 冒险')) == 'weak', 'short Unicode titles stay conservative')
+  assert(select(2, backend.name_score('猫咪', '猫咪')) == 'exact', 'equal short Unicode titles match exactly')
+end
 assert(backend.normalize('') == '')
+
+assert(select(2, backend.name_score('Test', 'Test Drive Unlimited')) == 'weak',
+  'short generic titles must not accept a subtitle')
+assert(select(2, backend.name_score('Launcher', 'Launcher Deluxe')) == 'weak',
+  'generic titles must compare normalized names before stripping editions')
+do
+  local store = { games = { ['1'] = { name = 'Test Drive Unlimited', match = 'strong' } } }
+  backend.revalidate_store(store, { games = { { appid = 1, name = 'Test' } } })
+  assert(store.games['1'].match == 'uncertain', 'weak cached matches must be uncertain')
+end
+do
+  local day = 86400
+  local now = 100 * day
+  assert(backend.refresh_due(nil, now), 'new games should be fetched')
+  assert(not backend.refresh_due({ match = 'none', fetchedAt = now - day / 2, retryCount = 1 }, now),
+    'unmatched games must back off')
+  assert(backend.refresh_due({ match = 'none', fetchedAt = now - day, retryCount = 1 }, now))
+  assert(not backend.refresh_due({ match = 'none', fetchedAt = now - day, retryCount = 2 }, now))
+  assert(backend.refresh_due({ match = 'exact', fetchedAt = now - 31 * day }, now))
+  assert(not backend.refresh_due({ match = 'manual', fetchedAt = 1 }, now))
+end
 
 local score, quality = backend.name_score('Hades', 'Hades')
 assert(score == 1 and quality == 'exact')
@@ -262,8 +292,8 @@ score, quality = backend.name_score('The Witcher 3', 'The Witcher 3: Wild Hunt')
 assert(quality == 'strong')
 local weak, weak_quality = backend.name_score('Hades', 'Saint Seiya: The Hades')
 assert(weak_quality == 'weak' and weak < 0.6, 'a token coincidence must stay below the trust floor')
-assert(backend.pick_match({ { game_name = 'Saint Seiya: The Hades' } }, 'Hades') == nil,
-  'a shared common word must not be stored')
+assert(select(2, backend.pick_match({ { game_name = 'Saint Seiya: The Hades' } }, 'Hades')) == 'uncertain',
+  'a weak match must be stored as uncertain')
 assert(backend.pick_match({ { game_name = 'Hades II' }, { game_name = 'Hades' } }, 'Hades').game_name == 'Hades',
   'the exact title must win')
 assert(backend.pick_match({ { game_name = 'Orion Drift' } }, 'Hades') == nil,
@@ -303,7 +333,7 @@ local MATCH_CASES = {
   { 'God of War', 'God of War (2018)', true },
   { 'Pokémon Legends: Arceus', 'Pokemon Legends Arceus', true },
   { 'NieR:Automata', 'Nier: Automata', true },
-  { 'LISA', 'LISA: The Painful', true },
+  { 'LISA', 'LISA: The Painful', false },
   { 'DuckMan', 'Duckman: The Graphic Adventures of a Private Dick', true },
   { 'Celeste', 'Celeste', true },
   -- sequels: the base game must never take its sequel's times, and vice versa
@@ -358,8 +388,9 @@ for _, case in ipairs(MATCH_CASES) do
   assert(confident == case[3], string.format(
     'matching table: "%s" vs "%s" expected %s, got %s (%s)',
     case[1], case[2], case[3] and 'match' or 'no match', tostring(value), tostring(kind)))
-  local row = backend.pick_match({ { game_name = case[2] } }, case[1])
-  assert((row ~= nil) == case[3], 'pick_match disagrees with name_score for: ' .. case[2])
+  local row, match_quality = backend.pick_match({ { game_name = case[2] } }, case[1])
+  assert((row ~= nil and match_quality ~= 'uncertain') == case[3],
+    'pick_match disagrees with name_score for: ' .. case[2])
   if case[3] then case_matched = case_matched + 1 else case_refused = case_refused + 1 end
 end
 assert(#MATCH_CASES >= 40, 'the matching table needs at least 40 real-world pairs')
@@ -1121,6 +1152,255 @@ do
   assert(type(again_games.games) == 'table', 'the changed reply must carry the games')
   local record = again_games.games['777001']
   assert(record and record.main == 79200, 'the changed reply must carry the second write (main = 22 h)')
+end
+
+-- Reserving work must not contact the site or starve backoff-eligible games
+-- behind a large queue of games with no cache.
+do
+  local inventory = {}
+  for i = 1, 24 do
+    inventory[i] = { appid = 543000 + i, name = 'Fixture Game ' .. i }
+  end
+  local stale = { appid = 543100, name = 'Stale Fixture' }
+  local retry = { appid = 543101, name = 'Unmatched Fixture' }
+  inventory[#inventory + 1] = stale
+  inventory[#inventory + 1] = retry
+  local records = { version = 1, games = {
+    [tostring(stale.appid)] = { name = stale.name, match = 'exact', fetchedAt = os.time() - 40 * 86400 },
+    [tostring(retry.appid)] = { name = retry.name, match = 'none', fetchedAt = os.time() - 2 * 86400 },
+  } }
+  write_store_file(store_path, records)
+  touch(store_path)
+  wire.start = function() error('reserving a candidate must not send a request') end
+  wire.poll = function() error('reserving a candidate must not poll a request') end
+  local saved = call('SlsHltbLibrary', { raw = json.encode({ games = inventory }) })
+  assert(saved.success, saved.error)
+  assert(call('SlsHltbRefreshSettings').enabled == false, 'background lookups are off without consent')
+  assert(not call('SlsHltbRefreshNext').game, 'off must not reserve a title')
+  assert(call('SlsHltbRefreshFetch', { appid = inventory[1].appid }).skipped, 'guessing an ID cannot start a lookup')
+  assert(not call('SlsHltbRefreshSettings', { raw = '{"enabled":"true"}' }).success, 'only a boolean is accepted')
+  assert(call('SlsHltbRefreshSettings', { raw = '{"enabled":true}' }).enabled, 'explicit opt-in is durable')
+  local seen = {}
+  for i = 1, 20 do
+    local game = call('SlsHltbRefreshNext').game
+    assert(game and not seen[game.appid], 'each reservation should be distinct')
+    seen[game.appid] = true
+    if i == 3 then
+      assert(seen[stale.appid] and seen[retry.appid], 'new games must not starve stale or unmatched games')
+    end
+  end
+  assert(not call('SlsHltbRefreshNext').game, 'automatic reservation cap must hold for the session')
+  wire.start, wire.poll = nil, nil
+end
+
+-- Exercise reservations through the real token/search state machine using
+-- fake transport. A token retry counts as HTTP traffic too.
+do
+  local mode, requests = 'refresh-token', 0
+  wire.start = function(_, options)
+    requests = requests + 1
+    if mode == 'offline' then return nil, 'fixture offline' end
+    return { post = options.method == 'POST', query = options.method == 'POST' and
+      table.concat(json.decode(options.data).searchTerms, ' ') or nil }
+  end
+  wire.poll = function(handle)
+    if not handle.post then
+      if mode == 'held-token' then return false end
+      return true, { status = 200, body = '{"token":"abcdabcdabcdabcd"}' }
+    end
+    if mode == 'no-match' then return true, { status = 200, body = '{"data":[]}' } end
+    if mode == 'limited' then return true, { status = 429, body = '' } end
+    if mode == 'refresh-token' then
+      mode = 'normal'
+      return true, { status = 403, body = '' }
+    end
+    return true, { status = 200, body = json.encode({ data = {
+      { game_id = 1, game_name = handle.query, comp_main = 3600 },
+    } }) }
+  end
+  local function inventory(base, count)
+    local games = {}
+    for i = 1, count do games[i] = { appid = base + i, name = 'Budget Fixture ' .. i } end
+    assert(call('SlsHltbLibrary', { raw = json.encode({ games = games }) }).success)
+  end
+  local function reserve()
+    return call('SlsHltbRefreshNext').game
+  end
+  local function fetch(game)
+    for _ = 1, 10 do
+      local result = call('SlsHltbRefreshFetch', { appid = game.appid })
+      if result.code ~= 'pending' then return result end
+    end
+    error('automatic refresh did not settle')
+  end
+  local function new_session()
+    registry = {}
+    backend.register(registry)
+    requests = 0
+  end
+  new_session()
+  inventory(550000, 24)
+  assert(fetch(reserve()).success and requests == 4, 'expired-token retry must count as four requests')
+  for _ = 1, 8 do assert(fetch(reserve()).success) end
+  assert(requests == 20 and not reserve(), 'automatic refresh must stop at the HTTP cap')
+
+  for _, failure in ipairs({ 'limited', 'offline' }) do
+    new_session()
+    mode = failure
+    inventory(551000, 3)
+    local game = reserve()
+    local result = fetch(game)
+    assert(result.code == (failure == 'limited' and 'rate_limit' or 'unavailable'))
+    assert(not reserve(), 'background work must pause for the session after a transport failure')
+    assert(read_store().games[tostring(game.appid)] == nil, 'failure must not become a no-match record')
+  end
+
+  new_session()
+  mode = 'normal'
+  inventory(552000, 1)
+  local game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending')
+  assert(call('SlsHltbPut', { raw = json.encode({ appid = game.appid, main = 2 }) }).success)
+  assert(fetch(game).skipped, 'a manual correction made in flight must win')
+  assert(read_store().games[tostring(game.appid)].main == 7200)
+
+  new_session()
+  inventory(553000, 1)
+  local manual = call('SlsHltbFetch', { appid = 553900, name = 'Manual Fixture' })
+  assert(manual.code == 'pending')
+  backend.min_fetch_interval = 60
+  game = reserve()
+  local before = requests
+  local throttled = call('SlsHltbRefreshFetch', { appid = game.appid })
+  backend.min_fetch_interval = 0
+  assert(throttled.code == 'throttled' and requests == before)
+  assert(fetch(game).success and requests == before + 2, 'throttle must leave the reservation retryable')
+
+  new_session()
+  mode = 'held-token'
+  inventory(554000, 1)
+  game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending' and requests == 1)
+  assert(call('SlsHltbRefreshSettings', { raw = '{"enabled":false}' }).enabled == false)
+  mode = 'normal'
+  assert(fetch(game).skipped and requests == 1, 'revocation must not start a search')
+  assert(not read_store().games[tostring(game.appid)], 'revocation must not save a result')
+  new_session()
+  assert(not reserve() and requests == 0, 'opt-out survives backend restart')
+  assert(call('SlsHltbRefreshSettings', { raw = '{"enabled":true}' }).enabled)
+
+  local cached_id, cached = 555001, { name = 'Budget Fixture 1', match = 'exact', main = 7200,
+    fetchedAt = os.time() - 40 * 86400 }
+  local function seed_cached()
+    write_store_file(store_path, { version = 1, games = { [tostring(cached_id)] = cached } })
+    touch(store_path)
+  end
+
+  seed_cached()
+  new_session()
+  mode = 'no-match'
+  inventory(555000, 1)
+  game = reserve()
+  assert(game and fetch(game).skipped)
+  local kept = read_store().games[tostring(cached_id)]
+  assert(kept.main == 7200 and kept.match == 'exact', 'a response with no match must retain cached timings')
+  assert(not backend.refresh_due(kept, os.time()), 'retained results must not retry on every restart')
+
+  new_session()
+  mode = 'held-token'
+  seed_cached()
+  game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending')
+  assert(call('SlsHltbForget', { appid = game.appid }).removed)
+  mode = 'normal'
+  assert(fetch(game).skipped and requests == 1, 'Forget cancels an in-flight automatic fetch')
+  assert(not read_store().games[tostring(cached_id)])
+  new_session()
+  assert(not reserve(), 'a later background pass must not refill a forgotten entry')
+  assert(call('SlsHltbPut', { raw = json.encode({ appid = cached_id, main = 2 }) }).success)
+  assert(not read_store().autoIgnored[tostring(cached_id)], 'explicit Edit can restore a forgotten entry')
+
+  new_session()
+  seed_cached()
+  assert(call('SlsHltbGet').games[tostring(cached_id)].main == 7200)
+  game = reserve()
+  local rename = os.rename
+  os.rename = function(from, to)
+    if to == store_path then return nil, 'fixture write failure' end
+    return rename(from, to)
+  end
+  local ok, failed = pcall(fetch, game)
+  os.rename = rename
+  assert(ok and failed.code == 'unavailable', 'a failed refresh write must be reported')
+  assert(call('SlsHltbGames').games[tostring(cached_id)].main == 7200,
+    'an unsaved replacement must not leak into memoized reads')
+  wire.start, wire.poll = nil, nil
+end
+
+-- Host cutover and rollback can copy host-local JSON without overwriting an
+-- existing copy. Neither those copies nor synced preferences grant consent.
+do
+  local fake_home = home .. '/consent-home'
+  local other_home = home .. '/consent-other-home'
+  local standalone = fake_home .. '/standalone'
+  local standalone_state, lumen_state = standalone .. '/state', fake_home .. '/.local/share/Lumen/sls-luna'
+  local shared_data = fake_home .. '/.local/share/slssteam-integrations'
+  local other_shared_data = other_home .. '/.local/share/slssteam-integrations'
+  local fs = require('fs')
+  for _, dir in ipairs({ standalone_state, lumen_state, shared_data, other_shared_data }) do
+    fs.create_directories(dir)
+  end
+  write_store_file(standalone_state .. '/hltb-auto-refresh.json', { enabled = true })
+  write_store_file(lumen_state .. '/hltb-auto-refresh.json', { enabled = true })
+  write_store_file(shared_data .. '/luna.json', { version = 1, hltb_auto_refresh = true })
+  write_store_file(other_shared_data .. '/luna.json', { version = 1, hltb_auto_refresh = true })
+
+  local function session(fake, host)
+    local getenv = os.getenv
+    os.getenv = function(key)
+      if key == 'HOME' then return fake end
+      if key == 'LUNA_HOME' then return host end
+      return getenv(key)
+    end
+    local ok, instance = pcall(dofile, repo .. '/addons/luna/plugin/backend/main.lua')
+    os.getenv = getenv
+    assert(ok, instance)
+    local endpoints = {}
+    instance.register(endpoints)
+    return {
+      get = function() return json.decode(endpoints.SlsHltbRefreshSettings()) end,
+      set = function(enabled)
+        return json.decode(endpoints.SlsHltbRefreshSettings(json.encode({ enabled = enabled })))
+      end,
+      reserve = function() return json.decode(endpoints.SlsHltbRefreshNext()).game end,
+    }
+  end
+
+  wire.start = function() error('consent settings must not make HTTP requests') end
+  wire.poll = function() error('consent settings must not poll HTTP requests') end
+  local legacy = session(fake_home, nil)
+  local native = session(fake_home .. '/', standalone)
+  assert(legacy.get().supported and native.get().supported)
+  assert(not legacy.get().enabled and not native.get().enabled, 'legacy and synced JSON must never opt in')
+  assert(not legacy.reserve() and not native.reserve())
+  assert(legacy.set(true).enabled and native.get().enabled, 'cutover must see the same local decision')
+  assert(not session(other_home, nil).get().enabled, 'synced preferences on another machine do not enable refresh')
+  assert(native.set(false).enabled == false and legacy.get().enabled == false)
+  assert(not session(fake_home, nil).get().enabled, 'rollback must not resurrect stale true consent')
+
+  local canonical = fake_home .. '/.local/state/luna/hltb-auto-refresh'
+  for _, damaged in ipairs({ 'luna-hltb-auto-refresh-v0:on\n', 'luna-hltb-auto-refresh-v1:on\ntrailing' }) do
+    local f = assert(io.open(canonical, 'wb'))
+    f:write(damaged)
+    f:close()
+    assert(not native.get().enabled, 'obsolete or damaged consent fails closed')
+  end
+  for _, invalid in ipairs({ '', '/', 'relative-home', fake_home .. '/../outside', fake_home .. '/.' }) do
+    local rejected = session(invalid, standalone)
+    assert(not rejected.get().supported and not rejected.get().enabled)
+    assert(not rejected.set(true).success, 'invalid HOME cannot store consent')
+  end
+  wire.start, wire.poll = nil, nil
 end
 
 print('Luna HLTB robustness OK: ' .. tostring(case_matched + case_refused) .. ' matching pairs, revalidation, '
