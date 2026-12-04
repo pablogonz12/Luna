@@ -251,8 +251,34 @@ assert(backend.normalize('  Pokémon   Legends: Arceus ') == 'pokemon legends ar
 assert(backend.normalize('Ori & the Blind Forest') == 'ori and the blind forest',
   'an ampersand is the word "and"')
 assert(backend.normalize('The Witcher 3') == 'witcher 3', 'a leading article is not part of a title')
-assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
+  assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
+  assert(backend.normalize('Assassin’s Creed') == 'assassins creed', 'curly apostrophes fold away')
+  assert(backend.normalize('猫のゲーム') == '猫のゲーム', 'UTF-8 title bytes must survive')
+  assert(backend.normalize('猫のゲーム') ~= backend.normalize('犬のゲーム'), 'different titles must not collapse')
+  local score, quality = backend.name_score('猫のゲーム', '犬のゲーム')
+  assert(not score or quality == 'weak', 'different non-Latin titles must not be a confident match')
 assert(backend.normalize('') == '')
+
+assert(select(2, backend.name_score('Test', 'Test Drive Unlimited')) == 'weak',
+  'short generic titles must not accept a subtitle')
+assert(select(2, backend.name_score('Launcher', 'Launcher Deluxe')) == 'weak',
+  'generic titles must compare normalized names before stripping editions')
+do
+  local store = { games = { ['1'] = { name = 'Test Drive Unlimited', match = 'strong' } } }
+  backend.revalidate_store(store, { games = { { appid = 1, name = 'Test' } } })
+  assert(store.games['1'].match == 'uncertain', 'weak cached matches must be uncertain')
+end
+do
+  local day = 86400
+  local now = 100 * day
+  assert(backend.refresh_due(nil, now), 'new games should be fetched')
+  assert(not backend.refresh_due({ match = 'none', fetchedAt = now - day / 2, retryCount = 1 }, now),
+    'unmatched games must back off')
+  assert(backend.refresh_due({ match = 'none', fetchedAt = now - day, retryCount = 1 }, now))
+  assert(not backend.refresh_due({ match = 'none', fetchedAt = now - day, retryCount = 2 }, now))
+  assert(backend.refresh_due({ match = 'exact', fetchedAt = now - 31 * day }, now))
+  assert(not backend.refresh_due({ match = 'manual', fetchedAt = 1 }, now))
+end
 
 local score, quality = backend.name_score('Hades', 'Hades')
 assert(score == 1 and quality == 'exact')
@@ -262,8 +288,8 @@ score, quality = backend.name_score('The Witcher 3', 'The Witcher 3: Wild Hunt')
 assert(quality == 'strong')
 local weak, weak_quality = backend.name_score('Hades', 'Saint Seiya: The Hades')
 assert(weak_quality == 'weak' and weak < 0.6, 'a token coincidence must stay below the trust floor')
-assert(backend.pick_match({ { game_name = 'Saint Seiya: The Hades' } }, 'Hades') == nil,
-  'a shared common word must not be stored')
+assert(select(2, backend.pick_match({ { game_name = 'Saint Seiya: The Hades' } }, 'Hades')) == 'uncertain',
+  'a weak match must be stored as uncertain')
 assert(backend.pick_match({ { game_name = 'Hades II' }, { game_name = 'Hades' } }, 'Hades').game_name == 'Hades',
   'the exact title must win')
 assert(backend.pick_match({ { game_name = 'Orion Drift' } }, 'Hades') == nil,
@@ -303,7 +329,7 @@ local MATCH_CASES = {
   { 'God of War', 'God of War (2018)', true },
   { 'Pokémon Legends: Arceus', 'Pokemon Legends Arceus', true },
   { 'NieR:Automata', 'Nier: Automata', true },
-  { 'LISA', 'LISA: The Painful', true },
+  { 'LISA', 'LISA: The Painful', false },
   { 'DuckMan', 'Duckman: The Graphic Adventures of a Private Dick', true },
   { 'Celeste', 'Celeste', true },
   -- sequels: the base game must never take its sequel's times, and vice versa
@@ -358,8 +384,9 @@ for _, case in ipairs(MATCH_CASES) do
   assert(confident == case[3], string.format(
     'matching table: "%s" vs "%s" expected %s, got %s (%s)',
     case[1], case[2], case[3] and 'match' or 'no match', tostring(value), tostring(kind)))
-  local row = backend.pick_match({ { game_name = case[2] } }, case[1])
-  assert((row ~= nil) == case[3], 'pick_match disagrees with name_score for: ' .. case[2])
+  local row, match_quality = backend.pick_match({ { game_name = case[2] } }, case[1])
+  assert((row ~= nil and match_quality ~= 'uncertain') == case[3],
+    'pick_match disagrees with name_score for: ' .. case[2])
   if case[3] then case_matched = case_matched + 1 else case_refused = case_refused + 1 end
 end
 assert(#MATCH_CASES >= 40, 'the matching table needs at least 40 real-world pairs')
@@ -1121,6 +1148,109 @@ do
   assert(type(again_games.games) == 'table', 'the changed reply must carry the games')
   local record = again_games.games['777001']
   assert(record and record.main == 79200, 'the changed reply must carry the second write (main = 22 h)')
+end
+
+-- Reserving work must not contact the site or starve backoff-eligible games
+-- behind a large queue of games with no cache.
+do
+  local inventory = {}
+  for i = 1, 24 do
+    inventory[i] = { appid = 543000 + i, name = 'Fixture Game ' .. i }
+  end
+  local stale = { appid = 543100, name = 'Stale Fixture' }
+  local retry = { appid = 543101, name = 'Unmatched Fixture' }
+  inventory[#inventory + 1] = stale
+  inventory[#inventory + 1] = retry
+  local records = { version = 1, games = {
+    [tostring(stale.appid)] = { name = stale.name, match = 'exact', fetchedAt = os.time() - 40 * 86400 },
+    [tostring(retry.appid)] = { name = retry.name, match = 'none', fetchedAt = os.time() - 2 * 86400 },
+  } }
+  write_store_file(store_path, records)
+  touch(store_path)
+  wire.start = function() error('reserving a candidate must not send a request') end
+  wire.poll = function() error('reserving a candidate must not poll a request') end
+  local saved = call('SlsHltbLibrary', { raw = json.encode({ games = inventory }) })
+  assert(saved.success, saved.error)
+  local seen = {}
+  for i = 1, 20 do
+    local game = call('SlsHltbRefreshNext').game
+    assert(game and not seen[game.appid], 'each reservation should be distinct')
+    seen[game.appid] = true
+    if i == 3 then
+      assert(seen[stale.appid] and seen[retry.appid], 'new games must not starve stale or unmatched games')
+    end
+  end
+  assert(not call('SlsHltbRefreshNext').game, 'automatic reservation cap must hold for the session')
+  wire.start, wire.poll = nil, nil
+end
+
+-- Exercise reservations through the real token/search state machine using
+-- fake transport. A token retry counts as HTTP traffic too.
+do
+  local mode, requests = 'refresh-token', 0
+  wire.start = function(_, options)
+    requests = requests + 1
+    if mode == 'offline' then return nil, 'fixture offline' end
+    return { post = options.method == 'POST', query = options.method == 'POST' and
+      table.concat(json.decode(options.data).searchTerms, ' ') or nil }
+  end
+  wire.poll = function(handle)
+    if not handle.post then return true, { status = 200, body = '{"token":"abcdabcdabcdabcd"}' } end
+    if mode == 'limited' then return true, { status = 429, body = '' } end
+    if mode == 'refresh-token' then
+      mode = 'normal'
+      return true, { status = 403, body = '' }
+    end
+    return true, { status = 200, body = json.encode({ data = {
+      { game_id = 1, game_name = handle.query, comp_main = 3600 },
+    } }) }
+  end
+  local function inventory(base, count)
+    local games = {}
+    for i = 1, count do games[i] = { appid = base + i, name = 'Budget Fixture ' .. i } end
+    assert(call('SlsHltbLibrary', { raw = json.encode({ games = games }) }).success)
+  end
+  local function reserve()
+    return call('SlsHltbRefreshNext').game
+  end
+  local function fetch(game)
+    for _ = 1, 10 do
+      local result = call('SlsHltbRefreshFetch', { appid = game.appid })
+      if result.code ~= 'pending' then return result end
+    end
+    error('automatic refresh did not settle')
+  end
+  local function new_session()
+    registry = {}
+    backend.register(registry)
+    requests = 0
+  end
+  new_session()
+  inventory(550000, 24)
+  assert(fetch(reserve()).success and requests == 4, 'expired-token retry must count as four requests')
+  for _ = 1, 8 do assert(fetch(reserve()).success) end
+  assert(requests == 20 and not reserve(), 'automatic refresh must stop at the HTTP cap')
+
+  for _, failure in ipairs({ 'limited', 'offline' }) do
+    new_session()
+    mode = failure
+    inventory(551000, 3)
+    local game = reserve()
+    local result = fetch(game)
+    assert(result.code == (failure == 'limited' and 'rate_limit' or 'unavailable'))
+    assert(not reserve(), 'background work must pause for the session after a transport failure')
+    assert(read_store().games[tostring(game.appid)] == nil, 'failure must not become a no-match record')
+  end
+
+  new_session()
+  mode = 'normal'
+  inventory(552000, 1)
+  local game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending')
+  assert(call('SlsHltbPut', { raw = json.encode({ appid = game.appid, main = 2 }) }).success)
+  assert(fetch(game).skipped, 'a manual correction made in flight must win')
+  assert(read_store().games[tostring(game.appid)].main == 7200)
+  wire.start, wire.poll = nil, nil
 end
 
 print('Luna HLTB robustness OK: ' .. tostring(case_matched + case_refused) .. ' matching pairs, revalidation, '

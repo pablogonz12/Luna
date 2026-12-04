@@ -3005,10 +3005,12 @@
 
     function hltbTimes(record) {
       if (record.match === 'none') return 'no match found';
+      const uncertain = record.match === 'uncertain' || record.needsReview;
+      const hours = seconds => uncertain ? '~' + hltbHours(seconds) + '?' : hltbHours(seconds);
       const parts = [];
-      if (record.main) parts.push(hltbHours(record.main) + ' story');
-      if (record.extra) parts.push(hltbHours(record.extra) + ' +extra');
-      if (record.completionist) parts.push(hltbHours(record.completionist) + ' 100%');
+      if (record.main) parts.push(hours(record.main) + ' story');
+      if (record.extra) parts.push(hours(record.extra) + ' +extra');
+      if (record.completionist) parts.push(hours(record.completionist) + ' 100%');
       return parts.join(' \u00b7 ') || 'no times';
     }
 
@@ -3075,7 +3077,7 @@
     function hltbSecondsHere(appid) {
       const games = (hltb && hltb.games) || {};
       const record = games[String(appid)];
-      if (!record || record.match === 'none') return null;
+      if (!record || record.match === 'none' || record.match === 'uncertain' || record.needsReview) return null;
       const value = Number(record.main) || Number(record.all) || Number(record.extra) || 0;
       return value > 0 ? value : null;
     }
@@ -3580,7 +3582,9 @@
         const manual = row.record.match === 'manual';
         const none = row.record.match === 'none';
         chip.className = 'sls-luna-chip' + (row.record.match === 'exact' || manual ? ' done' : '');
-        chip.textContent = none ? 'no match' : manual ? 'manual' : row.record.match === 'exact' ? 'match' : 'approx';
+        chip.textContent = none ? 'no match' : manual ? 'manual' :
+          (row.record.match === 'uncertain' || row.record.needsReview) ? 'uncertain' :
+            row.record.match === 'exact' ? 'match' : 'approx';
         line.append(times, chip);
         line.append(
           hltbSmallButton('Refresh', () => fetchHltbOne(row)),
