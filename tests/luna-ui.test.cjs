@@ -2390,6 +2390,59 @@ test('an added library node is walked once, not once per mutation (WeakSet)',asy
   w.__SlsLunaTeardown();
 });
 
+test('duplicate mutation roots share one slot without blocking a new shelf',()=>{
+  const {document,library,w,live}=shelfWindow();
+  const timers=new Map();
+  let nextTimer=0, now=0;
+  w.performance={now:()=>now};
+  w.setTimeout=(fn,ms)=>{
+    const id=++nextTimer;
+    timers.set(id,{fn,ms});
+    return id;
+  };
+  w.clearTimeout=id=>{timers.delete(id);};
+  const fire=ms=>{
+    const matching=Array.from(timers).filter(([,timer])=>timer.ms===ms);
+    assert.equal(matching.length,1,'expected one deterministic '+ms+' ms timer');
+    const [id,timer]=matching[0];
+    timers.delete(id);
+    timer.fn();
+  };
+  mount(w);
+  try {
+    fire(0); // Initial observer attachment; the library still has no fibers.
+    const observer=live().find(entry=>entry.target===library);
+    assert.ok(observer);
+    const repeated=shortShelf();
+    let childInspections=0, laterChild=null;
+    Object.defineProperty(repeated.fiber,'child',{get(){childInspections++;return laterChild;}});
+    const repeatedNode=addNode(document,library,repeated.fiber,1);
+    const added=hltbShelfFiber();
+    const addedNode=addNode(document,library,added.fiber,2);
+    const record=node=>({type:'childList',target:library,addedNodes:[node]});
+    const before=w.__SlsLunaSelftest.state().walks;
+    observer.cb([...Array.from({length:64},()=>record(repeatedNode)),record(addedNode)]);
+    fire(800); // Mutation batch debounce.
+    fire(16); // Fiber pump.
+    assert.deepEqual({
+      walks:w.__SlsLunaSelftest.state().walks-before,
+      repeatedChildInspections:childInspections,
+      newShelfDraws:added.instance.updates,
+    },{walks:1,repeatedChildInspections:1,newShelfDraws:1});
+
+    // After that batch settles, the same parent can have a genuinely new child.
+    const later=shortShelf();
+    laterChild=later.fiber;
+    now=2000; // After the quiet period for Luna's redraw.
+    observer.cb([record(repeatedNode)]);
+    fire(800);
+    fire(16);
+    assert.equal(later.reads(),1,'deduplication must not hide a later child');
+  } finally {
+    w.__SlsLunaTeardown();
+  }
+});
+
 test('no shelf work happens while the document is hidden',async()=>{
   const {document,library,w,live}=shelfWindow();
   mount(w);
