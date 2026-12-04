@@ -786,7 +786,7 @@ def steam_running():
 
 
 def luna_host_running():
-    """True while a luna-host helper serves the menu (host cutover active)."""
+    """Report a matching Luna host process, not Steam menu attachment."""
     return bool(process_running('luna-host') or process_running('luna_host'))
 
 
@@ -832,10 +832,9 @@ def refuse_reasons(for_install, stop_sidecar=False):
     if steam_running():
         reasons.append('Steam is running. Quit Steam (Steam → Exit) and run the command again; '
                        'the %s host is not changed while Steam is up.' % host_label(host))
-    # With the luna-host cutover the menu is served from Luna's tree, so an
-    # add-on write aimed at Lumen is invisible until the two are mirrored again.
+    # A standby standalone host can still be running after Steam exits.
     if active_host() == 'luna' and luna_host_running() and not steam_running():
-        print('host      : luna-host is serving; payloads are mirrored after this run')
+        print('host      : luna-host process is running')
     # A sidecar from an earlier session keeps the old boot.lua in memory, which
     # makes a successful install look ineffective. Plain install reports it;
     # lock/unlock/recover/refresh stop it once Steam is closed.
@@ -1152,7 +1151,7 @@ def cmd_preflight(options):
         for reason in reasons:
             print('  - %s' % reason)
         return EXIT_REFUSED
-    print('\nREADY: nothing here was modified.')
+    print('\nREADY: preflight checks passed. Steam menu attachment was not checked.')
     return EXIT_OK
 
 
@@ -8499,8 +8498,10 @@ def cmd_doctor(options):
     bridge_level, bridge_lines = bridge_status()
     for line in bridge_lines:
         print(line)
-    if host == 'luna' and bridge_level == 'warn':
-        code = EXIT_CORRUPT
+    if host == 'luna':
+        print('Steam menu attachment: not verified by doctor.')
+        if bridge_level == 'warn':
+            code = EXIT_CORRUPT
     print('\n== launch options ==')
     findings = scan_launch_options()
     if not findings:
