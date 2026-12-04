@@ -183,8 +183,10 @@ function Injector:_inject(sess)
         for _, a in ipairs(assets[kind]) do
           local key = d.epoch .. ":" .. a.id
           if not done[key] then
-            sess:evaluate(fmt(a), log_eval(a.id))
-            sess:evaluate(marker_script(key), nil)
+            -- Execute and mark in the same document. A separate evaluation
+            -- after the response could mark a newly navigated page instead.
+            -- An exception aborts before the marker, allowing a retry.
+            sess:evaluate(fmt(a) .. "\n;" .. marker_script(key), log_eval(a.id))
           end
         end
       end
