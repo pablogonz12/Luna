@@ -177,8 +177,8 @@ EXIT_BUSY = 5
 EXIT_MODIFIED = 6
 EXIT_EPILOG = ('exit codes: 0 ok, 1 corrupt or failed, 2 refused, 3 needs --force, '
                '4 patcher failed, 5 another luna command is running, '
-               '6 status: payload differs from the pinned copy (local edit or drift; '
-               'pass --strict to report it as 1)')
+               '6 status/uninstall preview: payload differs from the pinned copy or has extra entries '
+               '(status --strict reports differences as 1)')
 # Set for a child `install` spawned by an owner that already holds the lock
 # (install_bundle, the timer): the lock is ours, a second acquire would refuse.
 LOCK_HELD_ENV = 'LUNA_LOCK_HELD'
@@ -8750,6 +8750,137 @@ def _cmd_install(options, target):
     return EXIT_OK
 
 
+# Preview reports a bounded observation, never ownership or removal permission.
+@contextlib.contextmanager
+def _uninstall_preview_directory(path):
+    if path.anchor != '/' or '..' in path.parts or len(path.parts) > 64:
+        raise ValueError('unsupported preview path')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open('/', flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _uninstall_preview_read(directory, name, limit):
+    def signature(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    # Inspect the object without opening devices or following any named link.
+    descriptor = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+            raise ValueError('not a bounded regular file')
+        # The proc entry points only to this already-inspected regular inode.
+        with open('/proc/self/fd/%d' % descriptor, 'rb') as stream:
+            payload = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+        if len(payload) != before.st_size or signature(before) != signature(after):
+            raise ValueError('preview file changed while being read')
+        return payload
+    finally:
+        os.close(descriptor)
+
+
+def _uninstall_preview_compare(directory, pins):
+    dirs = {str(parent) for rel in pins for parent in PurePosixPath(rel).parents if parent.parts}
+    seen, notes = set(), []
+    count, incomplete = 0, False
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def scan(descriptor, prefix):
+        nonlocal count, incomplete
+        before = os.fstat(descriptor)
+        with os.scandir(descriptor) as entries:
+            for entry in entries:
+                count += 1
+                if count > 256:
+                    raise ValueError('preview entry limit reached')
+                rel = prefix + entry.name
+                if rel in dirs:
+                    if not entry.is_dir(follow_symlinks=False):
+                        notes.append((rel, 'expected directory is not a real directory'))
+                        incomplete = True
+                        continue
+                    child = os.open(entry.name, flags, dir_fd=descriptor)
+                    try:
+                        scan(child, rel + '/')
+                    finally:
+                        os.close(child)
+                elif rel not in pins:
+                    notes.append((rel, 'unexpected entry; contents not read'))
+                else:
+                    seen.add(rel)
+                    try:
+                        data = _uninstall_preview_read(descriptor, entry.name, 8 << 20)
+                    except (OSError, ValueError):
+                        notes.append((rel, 'expected file could not be verified'))
+                        incomplete = True
+                    else:
+                        if hashlib.sha256(data).hexdigest() != pins[rel]:
+                            notes.append((rel, 'differs from bundled payload'))
+        after = os.fstat(descriptor)
+        if (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError('preview directory changed while being read')
+
+    scan(directory, '')
+    missing = pins.keys() - seen
+    notes.extend((rel, 'expected file is missing') for rel in missing)
+    return sorted(notes), incomplete or bool(missing)
+
+
+def cmd_uninstall_preview(options):
+    targets = selected_addons(options)
+    print('Standalone add-on folders only. This does not preview Lumen, CEF, service, settings, or shared cleanup.')
+    print('Selected add-ons: ' + ', '.join(targets))
+    print('This preview changes no files; it neither proves ownership nor authorizes deletion.')
+    print('Ordinary standalone uninstall still removes selected add-on folders in full.')
+    if not all(hasattr(os, flag) for flag in ('O_DIRECTORY', 'O_NOFOLLOW', 'O_PATH')):
+        print('Preview incomplete: descriptor-based inspection is unavailable.')
+        return EXIT_REFUSED
+    try:
+        with _uninstall_preview_directory(MANIFEST_PATH.parent) as directory:
+            manifest = json.loads(_uninstall_preview_read(directory, MANIFEST_PATH.name, 64 << 10))
+    except (OSError, ValueError):
+        manifest = {}
+    incomplete = modified = False
+    for name in targets:
+        opened = False
+        try:
+            with _uninstall_preview_directory(luna_home() / 'addons' / name) as directory:
+                opened = True
+                files = manifest['addons'][name]['files']
+                pins = {rel: files[rel]['sha256'] for _source, rel in ADDON_FILES[name]}
+                if not all(isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest)
+                           for digest in pins.values()):
+                    raise ValueError('invalid bundled pins')
+                notes, partial = _uninstall_preview_compare(directory, pins)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            if not opened and isinstance(error, FileNotFoundError):
+                print('%s: not present in the standalone add-on folders' % name)
+                continue
+            print('%s: preview incomplete (reference or directory could not be verified)' % name)
+            incomplete = True
+            continue
+        if notes:
+            print('%s: %s' % (name, 'incomplete preview' if partial else 'unexpected or modified entries'))
+            for rel, description in notes:
+                print('  %r: %s' % (rel, description))
+        else:
+            print('%s: matches bundled payload; ownership is unproven' % name)
+        incomplete |= partial
+        modified |= bool(notes)
+    if incomplete:
+        return EXIT_REFUSED
+    return EXIT_MODIFIED if modified else EXIT_OK
+
+
 def cmd_uninstall(options):
     reasons = refuse_reasons(for_install=False)
     if reasons:
@@ -9188,13 +9319,19 @@ cmd_restore_locked = locked(cmd_restore)
 cmd_hook_locked = locked(cmd_hook)
 
 
+def cmd_uninstall_guard(options):
+    if getattr(options, 'preview', False):
+        return cmd_uninstall_preview(options)
+    return cmd_uninstall_locked(options)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='luna', description=__doc__,
                                      epilog=EXIT_EPILOG,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command')
     for name, handler in (('preflight', cmd_preflight), ('status', cmd_status),
-                          ('install', cmd_install_locked), ('uninstall', cmd_uninstall_locked),
+                          ('install', cmd_install_locked), ('uninstall', cmd_uninstall_guard),
                           ('verify', cmd_verify), ('vendor', cmd_vendor),
                           ('release', cmd_release), ('update', cmd_update),
                           ('check', cmd_check), ('autoupdate', cmd_autoupdate),
@@ -9214,6 +9351,9 @@ def build_parser():
         child.set_defaults(handler=handler)
         child.add_argument('--only', action='append', default=[],
                            help='restrict to one add-on (repeatable): %s' % ', '.join(ADDONS))
+        if name == 'uninstall':
+            child.add_argument('--preview', action='store_true',
+                               help='report standalone add-on files without changing anything; exit 6 on differences')
         if name == 'status':
             child.add_argument('--live', action='store_true', help='probe running backends read-only')
             child.add_argument('--json', action='store_true', help='print status as JSON')
