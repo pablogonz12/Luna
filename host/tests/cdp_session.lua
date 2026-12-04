@@ -392,4 +392,51 @@ T.test("ping gets pong; close frame closes", function()
   T.ok(not sess:pump()); T.ok(sess.closed)
 end)
 
+T.test("successful reconnect and idle discovery release old attach warning state", function()
+  local S = start_server()
+  S.hide = { ["1"] = true, ["3"] = true, ["7"] = true }
+  local inj = make_injector(S)
+  local open = require("luna.cdp").open
+  local target = "ws://127.0.0.1:" .. PORT .. "/devtools/page/2"
+  local key = "open:" .. target
+  local first = true
+  inj.opts.open = function(url, port)
+    if first and url == target then
+      first = false
+      return nil, "connection refused"
+    end
+    return open(url, port)
+  end
+
+  -- A target can be listed before it briefly accepts a connection.
+  step(inj, 100)
+  T.eq(inj.last_warn[key], 100)
+  T.eq(#inj:sockets(), 0)
+  step(inj, 102); step(inj, 102.1)
+  local session = assert(inj.sessions[target])
+  T.eq(#S.methods("2", "Runtime.addBinding"), 1)
+  T.eq(inj.backoff[target], nil, "successful connection clears retry state")
+
+  S.conns["2"]:close()
+  inj:service(inj:sockets(), {})
+  T.ok(session.closed and session.sock.closed, "peer disconnect closes the old socket")
+  T.eq(inj.sessions[target], nil, "closed target is removed")
+  S.hide["2"] = true
+  step(inj, 104)
+  T.eq(#inj:sockets(), 0, "no live sockets while waiting for the target")
+  step(inj, 130)
+  T.eq(inj.last_warn[key], 100, "at the throttle boundary the warning is not yet due")
+  step(inj, 130.4)
+  local retired_warning = inj.last_warn[key]
+
+  S.hide["2"] = nil
+  S.gen = "-restarted"
+  step(inj, 132); step(inj, 132.1)
+  T.ok(inj.sessions[target .. S.gen] ~= session and #inj:sockets() == 1, "fresh target reconnects")
+  T.eq(#S.methods("2", "Runtime.addBinding"), 2)
+  inj:shutdown()
+  T.eq(#inj:sockets(), 0)
+  T.eq(retired_warning, nil, "after the warning window no retired target timestamp remains")
+end)
+
 T.finish("cdp_session")

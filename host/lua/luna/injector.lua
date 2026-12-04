@@ -16,6 +16,8 @@ M.VERIFY_TTL = 5.0
 M.REINJECT_DELAY = 0.15
 M.RECHECK_INTERVAL = 4.0     -- self-heal: re-verify injection on every attached target
 
+local WARN_INTERVAL = 30
+
 local WEB_ORIGINS = {
   ["https://store.steampowered.com"] = true,
   ["https://steamcommunity.com"] = true,
@@ -75,7 +77,7 @@ function M.new(opts)
 end
 
 function Injector:_warn(key, msg, now)
-  if (self.last_warn[key] or -1e9) + 30 < now then
+  if (self.last_warn[key] or -1e9) + WARN_INTERVAL < now then
     self.last_warn[key] = now
     log.warn(msg)
   end
@@ -309,6 +311,11 @@ function Injector:tick(now)
   now = now or socket.gettime()
   self.now = now
   if now >= self.next_discover then
+    -- Once a key would no longer suppress warnings, don't retain it while
+    -- waiting for a retired target or for Steam to return.
+    for key, last in pairs(self.last_warn) do
+      if last + WARN_INTERVAL < now then self.last_warn[key] = nil end
+    end
     local ok, err = pcall(self.discover, self, now)
     if not ok then log.error("discover: " .. tostring(err)) end
     self.next_discover = now + (self.attached and M.REDISCOVER_INTERVAL or M.DISCOVER_INTERVAL)
