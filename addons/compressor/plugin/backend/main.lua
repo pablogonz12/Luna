@@ -475,18 +475,20 @@ local function pipe_fields(line)
 end
 
 -- compressed_games.db, state v2: path|name|stamp|original|on-disk|saved-label|
--- saved MiB|original MiB|on-disk MiB. Only rows the tool has measured (a
--- non-zero original MiB) carry numbers; the rest are records without a size.
+-- saved MiB|original MiB|on-disk MiB. Only rows with both observed sizes
+-- carry savings. An explicit on-disk zero is not a missing measurement.
 function M.parse_state_db(text)
   local records, measured = 0, {}
+  local max_mib = math.maxinteger // MIB
   for line in tostring(text or ''):gmatch('[^\n]+') do
     if line:sub(1, 1) ~= '#' then
       local fields = pipe_fields(line)
       if #fields >= 9 and fields[1] ~= '' then
         records = records + 1
-        local original = tonumber(fields[8]) or 0
-        local disk = tonumber(fields[9]) or 0
-        if original > 0 then
+        local original = tonumber(fields[8])
+        local disk = tonumber(fields[9])
+        if original and original > 0 and original <= max_mib
+          and disk and disk >= 0 and disk <= max_mib then
           measured[#measured + 1] = {
             name = decode_field(fields[2]),
             path = decode_field(fields[1]),

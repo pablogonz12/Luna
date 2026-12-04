@@ -605,7 +605,8 @@ write_file(tool_state_dir .. '/compressed_games.db',
   '# btrfs-game-compressor state v2\n'
   .. '/lib/Alpha|Alpha|1700000000|2.0G|1.0G|1.0G|1024|2048|1024\n'
   .. '/lib/Beta|Beta|1700000100|512M|512M|n/a|0|0|0\n'
-  .. '/lib/Gamma|Gamma|1700000200|4.0G|3.5G|512M|512|4096|3584\n')
+  .. '/lib/Gamma|Gamma|1700000200|4.0G|3.5G|512M|512|4096|3584\n'
+  .. '/lib/Unknown|Unknown|1700000200|1.0G|n/a|n/a|0|1024|\n')
 -- dedupe history row: stamp|path|before|a|b|after|c|d|saved
 write_file(tool_state_dir .. '/dedupe_physical_history.db',
   '1700000000|/lib/Alpha|2097152000|1|2097152000|1048576000|1|1048576000|1048576000\n'
@@ -613,10 +614,20 @@ write_file(tool_state_dir .. '/dedupe_physical_history.db',
   .. '1700000400|/lib/Beta|1048576|1|1048576|524288|1|524288|524288\n')
 
 local parsed_state = plugin.parse_state_db(read(tool_state_dir .. '/compressed_games.db'))
-assert(parsed_state.records == 3, 'every state row must be counted as a record')
-assert(#parsed_state.measured == 2, 'only rows with measured MiB carry numbers')
+assert(parsed_state.records == 4, 'an unavailable measurement is still a history record')
+assert(#parsed_state.measured == 2, 'an absent on-disk measurement must not count as zero')
 assert(parsed_state.measured[1].original_bytes == 2048 * 1048576
   and parsed_state.measured[1].saved_bytes == 1024 * 1048576)
+
+local explicit = plugin.parse_state_db(
+  '/fixture/Text|Text|1|1G|n/a|n/a|0|1024|n/a\n'
+  .. '/fixture/Negative|Negative|1|1G|n/a|n/a|0|1024|-1\n'
+  .. '/fixture/Overflow|Overflow|1|1G|n/a|n/a|0|1024|1e309\n'
+  .. '/fixture/Zero|Zero|1|1G|0B|1G|1024|1024|0\n')
+assert(explicit.records == 4 and #explicit.measured == 1, 'invalid on-disk figures must not show savings')
+local zero_disk = explicit.measured[1]
+assert(zero_disk.name == 'Zero' and zero_disk.disk_bytes == 0 and zero_disk.saved_bytes == 1024 * 1048576,
+  'a measured on-disk zero is still valid')
 
 local parsed_dedupe = plugin.parse_dedupe_history(read(tool_state_dir .. '/dedupe_physical_history.db'))
 assert(parsed_dedupe.passes == 3 and parsed_dedupe.directories == 2, 'dedupe passes were miscounted')
@@ -634,7 +645,7 @@ wait_for(reg, function(state) return state.queue and state.queue.finished end, 2
 local with_stats = call(reg, 'SlsCompressorGet')
 local stats = with_stats.stats
 assert(stats, 'the full response must carry the stats')
-assert(stats.compression.records == 3 and stats.compression.measured == 2, 'compression records are wrong')
+assert(stats.compression.records == 4 and stats.compression.measured == 2, 'compression records are wrong')
 assert(stats.compression.saved_bytes == (1024 + 512) * 1048576, 'compression savings are wrong')
 assert(stats.compression.original_bytes == (2048 + 4096) * 1048576, 'compression originals are wrong')
 assert(stats.compression.games[1].name == 'Alpha' and stats.compression.games[1].saved_bytes == 1024 * 1048576,
