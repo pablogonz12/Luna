@@ -683,6 +683,9 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
         return autoSnapshot(state,
           state==='running'?Math.min(sgdbAutoPolls-1,2):5);
       }
+      if(fn==='SlsLunaOptiPreview')return JSON.stringify({success:true,
+        plan:{target:'/games/Test Game/bin',files:[{name:'dxgi.dll',existing:['DXGI.dll']},
+          {name:'OptiScaler.ini',existing:[]}]}});
       if(fn==='SlsGraphicsGet')return JSON.stringify({success:true,version:'0.2.0',
         checkedAt:graphicsCheckedAt!==undefined?graphicsCheckedAt:Math.floor(Date.now()/1000)-9,
         gpu:graphicsGpu!==undefined?graphicsGpu:{in_use:'card0',primary:'card0',hybrid:false},
@@ -2098,7 +2101,7 @@ test('the Graphics beta page reports the detection read-only',async()=>{
   assert.match(text,/Decky plugin detected: decky-lsfg-vk/,'the overlapping Decky plugin must be noted');
   assert.match(text,/OptiScaler/,'the OptiScaler section must exist');
   assert.match(text,/Space Engineers 2/,'the OptiScaler Client games must be listed');
-  assert.match(text,/read side of the Luna port/,'the port must be described honestly');
+  assert.match(text,/Luna does not modify the client’s data/,'the client data must remain read-only');
   assert.match(text,/Steam root: \/home\/tester\/\.local\/share\/Steam/,'the Steam facts must be shown');
   assert.match(text,/Nothing here installs/,'the read-only promise must be stated');
 });
@@ -2117,6 +2120,89 @@ async function openGraphicsPage(document,options){
   await new Promise(resolve=>setTimeout(resolve,20));
   return Object.assign(made,{overlay:document.getElementById('sls-luna-overlay')});
 }
+
+test('Graphics can preview OptiScaler target files without an install request',async()=>{
+  const document=fakeDom();
+  const {calls,overlay}=await openGraphicsPage(document);
+  assert.match(textOf(overlay),/not a complete install diff/);
+  assert.match(textOf(overlay),/ownership, compatibility, backup or restore/);
+  findNode(overlay,node=>node.placeholder==='Steam app ID').value='42';
+  findNode(overlay,node=>node.placeholder==='Game executable (e.g. bin/Game.exe)').value='bin/Game.exe';
+  const button=findNode(overlay,node=>node.textContent==='Preview OptiScaler install');
+  assert.ok(button);
+  const loader=findNode(overlay,node=>node.tagName==='SELECT'&&textOf(node).includes('dxgi.dll'));
+  loader.value='dxgi.dll';
+  await button.onclick();
+  assert.match(textOf(overlay),/dxgi\.dll — already present: DXGI\.dll/);
+  assert.match(textOf(overlay),/OptiScaler\.ini — not present/);
+  assert.deepEqual(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').map(entry=>entry.payload),
+    [{appid:'42',exe:'bin/Game.exe',loader:'dxgi.dll'}]);
+});
+
+test('OptiScaler preview survives a Graphics refresh without sending a second request',async t=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  let resolveGraphics,resolvePreview;
+  const graphicsReply=new Promise(resolve=>{resolveGraphics=resolve;});
+  const previewReply=new Promise(resolve=>{resolvePreview=resolve;});
+  const graphics=JSON.stringify({success:true,system:{distro:'Updated graphics report'}});
+  const response=JSON.stringify({success:true,
+    plan:{target:'/games/Test Game/bin',files:[{name:'dxgi.dll',existing:['DXGI.dll']},
+      {name:'OptiScaler.ini',existing:[]}]}});
+  const {w,calls,storage}=fakeWindow(document,{
+    gate:fn=>fn==='SlsGraphicsGet'?graphicsReply:fn==='SlsLunaOptiPreview'?previewReply:null,
+  });
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  storage.set('slsLunaBeta','1');
+  mount(w);
+  t.after(()=>{
+    resolveGraphics(graphics);
+    resolvePreview(response);
+    w.__SlsLunaTeardown();
+  });
+  document.getElementById('sls-luna-btn').click();
+  await tick();
+  lunaCategoryTab(document,'Graphics').onclick();
+  await tick();
+  const overlay=()=>document.getElementById('sls-luna-overlay');
+  const getFields=()=>({
+    appid:findNode(overlay(),node=>node.placeholder==='Steam app ID'),
+    exe:findNode(overlay(),node=>node.placeholder==='Game executable (e.g. bin/Game.exe)'),
+    loader:findNode(overlay(),node=>node.tagName==='SELECT'&&textOf(node).includes('dxgi.dll')),
+    submit:button(document,'Preview OptiScaler install'),
+  });
+  const first=getFields();
+  first.appid.value='42';
+  first.exe.value='bin/Game.exe';
+  first.loader.value='dxgi.dll';
+  const submitted=first.submit.onclick();
+  await tick();
+  assert.equal(first.submit.disabled,true);
+  assert.equal(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').length,1);
+
+  resolveGraphics(graphics);
+  await tick();
+  assert.match(textOf(overlay()),/Updated graphics report/);
+  const next=getFields();
+  assert.notEqual(next.submit,first.submit,'the Graphics refresh replaced the form');
+  assert.deepEqual([next.appid.value,next.exe.value,next.loader.value],['42','bin/Game.exe','dxgi.dll']);
+  assert.ok(Object.values(next).every(control=>control.disabled),'the replacement form stays busy');
+  assert.match(textOf(overlay()),/Checking game files/);
+  const repeated=next.submit.onclick();
+  await tick();
+  assert.equal(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').length,1);
+
+  resolvePreview(response);
+  await Promise.all([submitted,repeated]);
+  const settled=getFields();
+  assert.equal(settled.submit,next.submit,'the result updates the replacement form in place');
+  assert.equal(settled.submit.disabled,false);
+  assert.match(textOf(overlay()),/dxgi\.dll — already present: DXGI\.dll/);
+  settled.exe.value='bin/Other.exe';
+  settled.exe.oninput();
+  assert.doesNotMatch(textOf(overlay()),/already present: DXGI\.dll/,
+    'editing the target invalidates the displayed result');
+});
 
 test('Graphics reads bypass the backend cache and the page says when it was checked',async()=>{
   const document=fakeDom();
@@ -2390,6 +2476,59 @@ test('an added library node is walked once, not once per mutation (WeakSet)',asy
   w.__SlsLunaTeardown();
 });
 
+test('duplicate mutation roots share one slot without blocking a new shelf',()=>{
+  const {document,library,w,live}=shelfWindow();
+  const timers=new Map();
+  let nextTimer=0, now=0;
+  w.performance={now:()=>now};
+  w.setTimeout=(fn,ms)=>{
+    const id=++nextTimer;
+    timers.set(id,{fn,ms});
+    return id;
+  };
+  w.clearTimeout=id=>{timers.delete(id);};
+  const fire=ms=>{
+    const matching=Array.from(timers).filter(([,timer])=>timer.ms===ms);
+    assert.equal(matching.length,1,'expected one deterministic '+ms+' ms timer');
+    const [id,timer]=matching[0];
+    timers.delete(id);
+    timer.fn();
+  };
+  mount(w);
+  try {
+    fire(0); // Initial observer attachment; the library still has no fibers.
+    const observer=live().find(entry=>entry.target===library);
+    assert.ok(observer);
+    const repeated=shortShelf();
+    let childInspections=0, laterChild=null;
+    Object.defineProperty(repeated.fiber,'child',{get(){childInspections++;return laterChild;}});
+    const repeatedNode=addNode(document,library,repeated.fiber,1);
+    const added=hltbShelfFiber();
+    const addedNode=addNode(document,library,added.fiber,2);
+    const record=node=>({type:'childList',target:library,addedNodes:[node]});
+    const before=w.__SlsLunaSelftest.state().walks;
+    observer.cb([...Array.from({length:64},()=>record(repeatedNode)),record(addedNode)]);
+    fire(800); // Mutation batch debounce.
+    fire(16); // Fiber pump.
+    assert.deepEqual({
+      walks:w.__SlsLunaSelftest.state().walks-before,
+      repeatedChildInspections:childInspections,
+      newShelfDraws:added.instance.updates,
+    },{walks:1,repeatedChildInspections:1,newShelfDraws:1});
+
+    // After that batch settles, the same parent can have a genuinely new child.
+    const later=shortShelf();
+    laterChild=later.fiber;
+    now=2000; // After the quiet period for Luna's redraw.
+    observer.cb([record(repeatedNode)]);
+    fire(800);
+    fire(16);
+    assert.equal(later.reads(),1,'deduplication must not hide a later child');
+  } finally {
+    w.__SlsLunaTeardown();
+  }
+});
+
 test('no shelf work happens while the document is hidden',async()=>{
   const {document,library,w,live}=shelfWindow();
   mount(w);
@@ -2650,6 +2789,66 @@ test('the compressor Stats tab charts the measured ledgers and can refresh them'
   await new Promise(resolve=>setTimeout(resolve,20));
   const call=calls.filter(entry=>entry.fn==='SlsCompressorRun').pop();
   assert.ok(call&&call.payload.action==='recheck','the measurement must run the recheck action');
+});
+
+for(const [state,reply] of [
+  ['rejected',()=>Promise.reject(Error('temporarily offline'))],
+  ['missing',()=>JSON.stringify({success:true,version:'old'})],
+  ['invalid',()=>JSON.stringify({success:true,prefs:[]})],
+]){
+  test('unreadable preference snapshot ('+state+') never overwrites saved settings',async t=>{
+    const document=fakeDom();
+    menubarFixture(document,true);
+    let broken=true;
+    const {w,calls,storage,prefs}=fakeWindow(document,{
+      prefs:{beta:false,hltb_order:'short',lumen_button:false},
+      gate:fn=>fn==='SlsLunaInfo'&&broken?reply():null,
+    });
+    storage.set('slsLunaBeta','1');
+    storage.set('slsLunaHltbOrder','long');
+    storage.set('slsLunaLumenButton','1');
+    mount(w);
+    t.after(()=>w.__SlsLunaTeardown());
+    document.getElementById('sls-luna-btn').click();
+    // All mocked RPCs settle in microtasks before the next event-loop turn.
+    await new Promise(resolve=>setImmediate(resolve));
+    const count=fn=>calls.filter(c=>c.fn===fn).length;
+    assert.equal(count('SlsLunaInfo'),1);
+    assert.equal(count('SlsLunaPrefsSet'),0,'do not write before reading the authoritative choices');
+    assert.deepEqual([prefs.beta,prefs.hltb_order,prefs.lumen_button],[false,'short',false]);
+    const mirrors=()=>['slsLunaBeta','slsLunaHltbOrder','slsLunaLumenButton'].map(k=>storage.get(k));
+    assert.deepEqual(mirrors(),['1','long','1'],'leave the local mirror alone while offline');
+    broken=false;
+    button(document,'Refresh').onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(count('SlsLunaInfo'),2);
+    assert.equal(count('SlsLunaPrefsSet'),0);
+    assert.deepEqual(mirrors(),['0','short','0'],'a successful read restores the backend choices');
+  });
+}
+
+test('a failed preference refresh never migrates from a cached snapshot',async t=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  let broken=false;
+  const {w,calls,storage,prefs}=fakeWindow(document,{
+    gate:fn=>fn==='SlsLunaInfo'&&broken?Promise.reject(Error('temporarily offline')):null,
+  });
+  mount(w);
+  t.after(()=>w.__SlsLunaTeardown());
+  document.getElementById('sls-luna-btn').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(c=>c.fn==='SlsLunaInfo').length,1);
+  // A second client saves a value after this panel cached a successful read.
+  prefs.beta=false;
+  storage.set('slsLunaBeta','1');
+  broken=true;
+  button(document,'Refresh').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(c=>c.fn==='SlsLunaInfo').length,2);
+  assert.equal(calls.filter(c=>c.fn==='SlsLunaPrefsSet').length,0);
+  assert.equal(prefs.beta,false);
+  assert.equal(storage.get('slsLunaBeta'),'1','a stale read must not touch the local mirror either');
 });
 
 test('the backend owns beta and the HLTB order, with localStorage as the mirror',async()=>{

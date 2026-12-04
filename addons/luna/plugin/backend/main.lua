@@ -329,9 +329,55 @@ local function default_prefs()
   return { version = 1 }
 end
 
-local function load_prefs()
-  local decoded = read_store_file(prefs_path, 'luna.json')
-  if not decoded then return default_prefs() end
+local function read_prefs_snapshot(path)
+  local file, _, errno = io.open(path, 'rb')
+  if not file then
+    -- Lua on the supported Linux hosts returns errno as the third result.
+    -- Only ENOENT is the normal first-run case; EACCES, EIO etc. are not.
+    return nil, errno == 2 and 'missing' or 'unreadable'
+  end
+  local text = file:read('*a')
+  file:close()
+  if type(text) ~= 'string' then return nil, 'unreadable' end
+  if text:match('^%s*{') then
+    local ok, decoded = pcall(json.decode, text)
+    if ok and type(decoded) == 'table' then return decoded, nil, text end
+  end
+  return nil, 'invalid', text
+end
+
+local function restore_prefs(damaged, backup)
+  -- A failed restoration must not remove the primary and make the next
+  -- snapshot look like an unset configuration. Copy rather than rename it.
+  local prefix = prefs_path .. '.corrupt-' .. tostring(os.time())
+  local kept, nonce = prefix, 1
+  while file_exists(kept) do
+    nonce = nonce + 1
+    kept = prefix .. '-' .. tostring(nonce)
+  end
+  if not write_bytes(kept, damaged) then return false end
+  if not write_bytes(prefs_path, backup) then
+    os.remove(kept) -- this copy is redundant while the original is intact
+    return false
+  end
+  local name = kept:match('[^/]+$')
+  prune_corrupt(prefs_path)
+  note_recovery({ file = 'luna.json', recovered = true, from = 'bak', kept = name,
+    message = 'luna.json was unreadable; the previous good copy (luna.json.bak) was restored'
+      .. ' and the broken file is kept as ' .. name .. '.' })
+  return true
+end
+
+local function load_prefs(observe_only)
+  local decoded, problem, damaged = read_prefs_snapshot(prefs_path)
+  if problem == 'missing' then return default_prefs() end
+  if problem == 'invalid' and not observe_only then
+    local backed_up, _, backup = read_prefs_snapshot(prefs_path .. BAK_SUFFIX)
+    if backed_up and restore_prefs(damaged, backup) then decoded = backed_up end
+  end
+  if not decoded then
+    return nil, 'Could not read saved Luna preferences (luna.json). Existing settings were not reset.'
+  end
   local prefs = default_prefs()
   for key, kind in pairs(PREF_KEYS) do
     local value = decoded[key]
@@ -1626,7 +1672,7 @@ local function update_state()
   local snapshot = read_json(base .. 'luna-manifest.json') or {}
   local cached = read_json(update_dir .. '/update-check.json') or {}
   local pending = read_json(update_dir .. '/pending.json') or {}
-  local prefs = load_prefs()
+  local prefs = load_prefs() or default_prefs()
   return {
     installed = tostring((snapshot.versions or {}).luna or ''),
     -- What the installed snapshot pins per add-on, and the repo revision it
@@ -2155,26 +2201,14 @@ function M.register(registry)
     if observe then
       -- Read-only look for status --live and the selftest: a damaged luna.json
       -- is reported, never renamed or restored from its backup.
-      local prefs, damaged = default_prefs(), false
-      local text = read_file(prefs_path)
-      if text then
-        local ok, parsed = pcall(json.decode, text)
-        if ok and type(parsed) == 'table' then
-          for key, kind in pairs(PREF_KEYS) do
-            local value = parsed[key]
-            if kind == 'boolean' and type(value) == 'boolean' then prefs[key] = value
-            elseif kind == 'string' and type(value) == 'string' and PREF_VALUES[key]
-              and PREF_VALUES[key][value] then prefs[key] = value end
-          end
-        else
-          damaged = true
-        end
-      end
+      local prefs = load_prefs(true)
       return reply({ success = true, version = VERSION, addons = installed(), data = data_dir,
-        prefs = prefs, prefsDamaged = damaged })
+        prefs = prefs or default_prefs(), prefsDamaged = prefs == nil })
     end
+    local prefs, err = load_prefs()
+    if not prefs then return reply({ success = false, code = 'prefs_unavailable', error = err }) end
     return reply({ success = true, version = VERSION, addons = installed(), data = data_dir,
-      prefs = load_prefs() })
+      prefs = prefs })
   end
 
   -- One write surface for the switches above. Keys are whitelisted so this can
@@ -2202,7 +2236,8 @@ function M.register(registry)
     if allowed and not allowed[entry.value] then
       return reply({ success = false, error = 'Unknown value for ' .. entry.key .. '.' })
     end
-    local prefs = load_prefs()
+    local prefs, err = load_prefs()
+    if not prefs then return reply({ success = false, code = 'prefs_unavailable', error = err }) end
     prefs[entry.key] = entry.value
     local saved, serr = persist_prefs(prefs)
     if not saved then return reply({ success = false, error = tostring(serr) }) end
@@ -2336,6 +2371,28 @@ function M.register(registry)
   -- `pin` runs the standalone updater (safe while Steam is open: it only
   -- reads); queue/cancel write the pending file the timer consumes while
   -- Steam is closed. Nothing here touches a running Steam.
+  registry.SlsLunaOptiPreview = function(raw)
+    local ok, input = pcall(json.decode, tostring(raw or ''))
+    if not ok or type(input) ~= 'table' or type(input.appid) ~= 'string'
+      or #input.appid > 10 or not input.appid:match('^[1-9]%d*$')
+      or type(input.exe) ~= 'string' or #input.exe > 512 or input.exe:find('%c')
+      or not (input.loader == 'dxgi.dll' or input.loader == 'winmm.dll'
+        or input.loader == 'version.dll') then
+      return reply({ success = false, error = 'Enter a Steam app ID, game executable, and loader.' })
+    end
+    if bounded(2) == '' then
+      return reply({ success = false, error = 'Preview needs coreutils timeout; use luna optiscaler preview in a terminal.' })
+    end
+    local output, err = run_updater('optiscaler preview ' .. shq(input.appid)
+      .. ' ' .. shq('--exe=' .. input.exe) .. ' ' .. shq('--loader=' .. input.loader), 2)
+    if not output then return reply({ success = false, error = err }) end
+    local decoded, plan = pcall(json.decode, output)
+    if not decoded or type(plan) ~= 'table' then
+      return reply({ success = false, error = 'Could not read the OptiScaler preview. Update Luna’s tooling and try again.' })
+    end
+    return reply({ success = true, plan = plan })
+  end
+
   registry.SlsLunaSteam = function(raw)
     local ok, entry = pcall(json.decode, tostring(raw or ''))
     local action = (ok and type(entry) == 'table') and tostring(entry.action or '') or ''
@@ -2813,7 +2870,7 @@ function M.register(registry)
   -- Steam colour file whenever the wallpaper or palette changes; this only
   -- reads the few colours the gradient needs, so the panel can repaint live.
   registry.SlsLunaGradient = function()
-    local prefs = load_prefs()
+    local prefs = load_prefs() or default_prefs()
     local path = home .. '/.steam/steam/steamui/skins/Material-Theme/css/main/colors/matugen.css'
     local css = read_file(path)
     local wanted = { primary = true, secondary = true, tertiary = true, surface = true,
@@ -2899,7 +2956,7 @@ function M.register(registry)
   -- An error inside any of the Luna handlers becomes a structured reply, so
   -- the page shows a reason instead of getting nothing back.
   for _, name in ipairs({ 'SlsLunaInfo', 'SlsLunaPrefsSet', 'SlsLunaHealth', 'SlsLunaHygiene', 'SlsLunaUpdate',
-      'SlsLunaSteam', 'SlsLunaHost', 'SlsLunaLumen', 'SlsLunaGradient', 'SlsLunaRepair',
+      'SlsLunaSteam', 'SlsLunaOptiPreview', 'SlsLunaHost', 'SlsLunaLumen', 'SlsLunaGradient', 'SlsLunaRepair',
       'SlsLunaRefresh', 'SlsLunaLaunchers' }) do
     local handler = registry[name]
     if type(handler) == 'function' then

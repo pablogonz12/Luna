@@ -587,6 +587,72 @@ do
   assert(after == '{damaged', 'an observe-only look repaired or replaced luna.json')
   f = assert(io.open(prefs_file, 'wb')); f:write(good); f:close()
 end
+-- A failed settings read is different from a valid object with unset values.
+-- Exercise repeated reads because moving the primary aside on the first failure
+-- would otherwise silently create a fresh defaults snapshot on the second.
+do
+  local path = home .. '/.local/share/slssteam-integrations/luna.json'
+  local function read(name)
+    local f = io.open(name, 'rb')
+    if not f then return nil end
+    local raw = f:read('*a'); f:close(); return raw
+  end
+  local function write(name, raw)
+    local f = assert(io.open(name, 'wb')); assert(f:write(raw)); assert(f:close())
+  end
+  local live, saved_backup = assert(read(path)), read(path .. '.bak')
+  local function refused()
+    local info = call('SlsLunaInfo')
+    assert(info.success == false and info.code == 'prefs_unavailable' and info.prefs == nil)
+    local write_reply = call('SlsLunaPrefsSet', { raw = json.encode({ key = 'beta', value = false }) })
+    assert(write_reply.success == false and write_reply.code == 'prefs_unavailable')
+  end
+  local open = io.open
+  io.open = function(name, mode)
+    if name == path and mode == 'rb' then return nil, 'synthetic permission denied', 13 end
+    return open(name, mode)
+  end
+  local ok, err = pcall(refused)
+  io.open = open
+  assert(ok, err)
+  assert(read(path) == live and read(path .. '.bak') == saved_backup,
+    'an unreadable existing settings file and its backup must be left alone')
+
+  os.remove(path .. '.bak')
+  write(path, '{damaged')
+  refused()
+  refused()
+  assert(read(path) == '{damaged' and read(path .. '.bak') == nil,
+    'damaged preferences without a backup must not become an unset snapshot')
+
+  write(path .. '.bak', '[]') -- array is not a valid recovery object
+  for _, invalid in ipairs({ '{damaged', '[]' }) do
+    write(path, invalid)
+    refused()
+    refused()
+    assert(read(path) == invalid and read(path .. '.bak') == '[]',
+      'failed reads must leave both primary and unusable backup unchanged')
+  end
+
+  -- A failed restoration still leaves the primary at its original path.
+  write(path, '{damaged')
+  write(path .. '.bak', live)
+  io.open = function(name, mode)
+    if name == path .. '.tmp' and mode == 'wb' then return nil, 'synthetic write failure' end
+    return open(name, mode)
+  end
+  ok, err = pcall(refused)
+  io.open = open
+  assert(ok, err)
+  assert(read(path) == '{damaged' and read(path .. '.bak') == live,
+    'failed recovery must leave both primary and backup in place')
+
+  -- A positively verified backup can still recover a damaged primary.
+  local recovered = call('SlsLunaInfo')
+  assert(recovered.success and recovered.prefs.beta == true and recovered.prefs.hltb_order == 'long')
+  assert(read(path) == live, 'normal settings read must preserve valid backup recovery')
+  if saved_backup then write(path .. '.bak', saved_backup) else os.remove(path .. '.bak') end
+end
 out = call('SlsLunaPrefsSet', { raw = json.encode({ key = 'beta', value = 'yes' }) })
 assert(out.success == false, 'a wrongly typed beta value was accepted')
 out = call('SlsLunaPrefsSet', { raw = json.encode({ key = 'lang', value = 'es' }) })
