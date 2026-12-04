@@ -3195,7 +3195,8 @@
     let shelfIdleHandle = null;
     let shelfQueue = [];
     let shelfScheduled = false;
-    let shelfPendingRoots = [];
+    // Repeated notifications for the same fiber must share one debounce slot.
+    const shelfPendingRoots = new Set();
     let shelfPassRunning = false;
     let shelfPassStart = 0;
     let shelfSeen = new WeakSet();
@@ -3364,10 +3365,11 @@
       if (shelfTimer) return;
       shelfTimer = (w.setTimeout || setTimeout)(() => {
         shelfTimer = null;
-        if (tornDown === true) { shelfPendingRoots.length = 0; return; }
         // A hidden window has nothing to show; the fallback pass catches up.
-        if (document.hidden === true) { shelfPendingRoots.length = 0; return; }
-        requestShelfWalk(shelfPendingRoots.splice(0));
+        if (tornDown === true || document.hidden === true) { shelfPendingRoots.clear(); return; }
+        const roots = Array.from(shelfPendingRoots);
+        shelfPendingRoots.clear();
+        requestShelfWalk(roots);
       }, delay == null ? 0 : delay);
     }
     /* Mutation filter: only element nodes Steam added outside Luna's UI can
@@ -3390,10 +3392,10 @@
           if (lunaOwned(node)) continue;
           const fiber = fiberOfNode(node);
           if (!fiber) continue;
-          if (shelfPendingRoots.length < SHELF_ROOT_CAP) shelfPendingRoots.push(fiber);
+          if (shelfPendingRoots.size < SHELF_ROOT_CAP) shelfPendingRoots.add(fiber);
           relevant = true;
         }
-        if (shelfPendingRoots.length >= SHELF_ROOT_CAP) break;
+        if (shelfPendingRoots.size >= SHELF_ROOT_CAP) break;
       }
       if (!relevant) return;
       scheduleShelfRefresh(SHELF_DEBOUNCE_MS);
@@ -7948,7 +7950,7 @@
       }
       shelfObserverRoot = null;
       shelfQueue = [];
-      shelfPendingRoots = [];
+      shelfPendingRoots.clear();
       shelfSeen = new WeakSet();
       shelfScheduled = false;
       shelfPassRunning = false;
