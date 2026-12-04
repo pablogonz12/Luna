@@ -1126,6 +1126,7 @@
             autoRefresh();
           });
         }
+        if (event && event.key === 'slsLunaHltbAutoChanged') autoRefresh();
         syncSortAs(w);
         handleArtworkLive(w);
       });
@@ -1146,8 +1147,8 @@
           let result;
           for (let polls = 0; polls < 300; polls += 1) {
             result = await rpc(w, 'SlsHltbRefreshFetch', { appid: next.game.appid });
-            if (!result || result.code !== 'pending') break;
-            await wait(250);
+            if (!result || (result.code !== 'pending' && result.code !== 'throttled')) break;
+            await wait(result.code === 'throttled' ? 2200 : 250);
           }
           if (!result || (!result.success && result.code !== 'no_match')) break;
           if (!result.skipped) changed = true;

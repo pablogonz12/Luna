@@ -3,6 +3,14 @@
 Notable changes to the Luna bundle. Versions follow the `luna` add-on payload
 (the bundle version); the other add-ons keep their own versions.
 
+## 0.15.3
+
+- **HowLongToBeat**: keep the improved title matching and flag uncertain times
+  instead of sorting by them. Background refresh is an explicit per-computer
+  choice, uses a bounded number of requests, keeps previous timings if a
+  recheck is inconclusive, and never refills entries you chose to Forget.
+- **Standalone host**: retry panel assets that fail during Steam startup.
+
 ## 0.15.1 — 2026-11-29
 
 - **Backup and restore**: back up add-on data as a complete set, with add-on

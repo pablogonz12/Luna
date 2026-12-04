@@ -1024,6 +1024,9 @@
     let hltbQueue = null;
     let hltbEdit = null;
     let hltbNotice = null;
+    let hltbAuto = null;
+    let hltbAutoBusy = false;
+    let hltbAutoRevision = 0;
     let sgdb = null;
     let sgdbGame = null;
     let sgdbKind = 'grid';
@@ -3665,12 +3668,44 @@
 
       const info = document.createElement('p');
       info.className = 'sls-luna-note';
-      info.innerHTML = 'Times come from HowLongToBeat, fetched <strong>on demand</strong> (never automatically) and '
-        + 'stored locally. Fetching waits between games because the site rate-limits searches; games it cannot '
-        + 'match are skipped and remembered. A started pass <strong>keeps running in the background</strong> - with '
-        + 'this window closed, and across Steam restarts - until it finishes or you stop it. '
+      info.textContent = 'Times are stored locally. A manual fetch sends the selected game titles to HowLongToBeat. '
+        + 'A batch you start can keep running with the window closed and across Steam restarts until you stop it. '
         + 'You can correct any match with Edit; nothing here changes Steam files.';
       body.appendChild(info);
+
+      const autoInfo = document.createElement('p');
+      autoInfo.className = 'sls-luna-note';
+      autoInfo.textContent = 'Optional background refresh sends a limited number of game titles to HowLongToBeat '
+        + 'when Steam is open, including at startup. It is off by default and the setting stays on this computer.';
+      body.appendChild(autoInfo);
+      const auto = document.createElement('button');
+      auto.className = 'sls-luna-btn secondary';
+      const enabled = Boolean(hltbAuto && hltbAuto.enabled);
+      auto.type = 'button';
+      auto.textContent = enabled ? 'Turn off background refresh' : 'Enable background refresh';
+      auto.disabled = hltbAutoBusy || !hltbAuto || (!enabled && !hltbAuto.supported);
+      if (!hltbAuto || (!enabled && !hltbAuto.supported)) {
+        auto.title = 'Background refresh is unavailable on this host.';
+      }
+      auto.onclick = async () => {
+        if (auto.disabled || hltbAutoBusy) return;
+        hltbAutoBusy = true;
+        hltbAutoRevision += 1;
+        auto.disabled = true;
+        hltbNotice = null;
+        try {
+          const result = await rpc(w, 'SlsHltbRefreshSettings', { raw: JSON.stringify({ enabled: !enabled }) });
+          if (!result || result.enabled !== !enabled) throw Error('Could not confirm the background refresh setting.');
+          hltbAuto = result;
+          setLocalItem('slsLunaHltbAutoChanged', String(Date.now()));
+        } catch (error) {
+          hltbNotice = errorText(error);
+        } finally {
+          hltbAutoBusy = false;
+          if (tab === 'hltb') repaintIfOpen();
+        }
+      };
+      body.appendChild(auto);
 
       const stats = document.createElement('div');
       stats.className = 'sls-luna-stat';
@@ -7362,7 +7397,7 @@
     // shelf is actually sorted by it (the walk below sees sort 12).
     function pageLoads(id) {
       let names;
-      if (id === 'hltb') names = ['hltb'];
+      if (id === 'hltb') names = ['hltb', 'hltbAuto'];
       else if (id === 'compressor') names = ['compressor'];
       else if (id === 'steamgrid') names = ['sgdb', 'steam'];
       else if (id === 'graphics') names = ['graphics'];
@@ -7410,6 +7445,16 @@
           hltb = await readHltb();
         } catch (error) {
           hltb = hltb || {};
+        }
+      },
+      hltbAuto: async () => {
+        if (hltbAutoBusy) return;
+        const revision = hltbAutoRevision;
+        try {
+          const result = await rpc(w, 'SlsHltbRefreshSettings');
+          if (revision === hltbAutoRevision) hltbAuto = result;
+        } catch (_) {
+          if (revision === hltbAutoRevision) hltbAuto = null;
         }
       },
       sgdb: async () => {

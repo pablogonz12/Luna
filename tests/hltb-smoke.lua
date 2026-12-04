@@ -251,12 +251,16 @@ assert(backend.normalize('  Pokémon   Legends: Arceus ') == 'pokemon legends ar
 assert(backend.normalize('Ori & the Blind Forest') == 'ori and the blind forest',
   'an ampersand is the word "and"')
 assert(backend.normalize('The Witcher 3') == 'witcher 3', 'a leading article is not part of a title')
-  assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
-  assert(backend.normalize('Assassin’s Creed') == 'assassins creed', 'curly apostrophes fold away')
-  assert(backend.normalize('猫のゲーム') == '猫のゲーム', 'UTF-8 title bytes must survive')
-  assert(backend.normalize('猫のゲーム') ~= backend.normalize('犬のゲーム'), 'different titles must not collapse')
+assert(backend.normalize("Assassin's Creed") == 'assassins creed', 'apostrophes fold away')
+assert(backend.normalize('Assassin’s Creed') == 'assassins creed', 'curly apostrophes fold away')
+assert(backend.normalize('猫のゲーム') == '猫のゲーム', 'UTF-8 title bytes must survive')
+assert(backend.normalize('猫のゲーム') ~= backend.normalize('犬のゲーム'), 'different titles must not collapse')
+do
   local score, quality = backend.name_score('猫のゲーム', '犬のゲーム')
   assert(not score or quality == 'weak', 'different non-Latin titles must not be a confident match')
+  assert(select(2, backend.name_score('猫咪', '猫咪 的 冒险')) == 'weak', 'short Unicode titles stay conservative')
+  assert(select(2, backend.name_score('猫咪', '猫咪')) == 'exact', 'equal short Unicode titles match exactly')
+end
 assert(backend.normalize('') == '')
 
 assert(select(2, backend.name_score('Test', 'Test Drive Unlimited')) == 'weak',
@@ -1171,6 +1175,11 @@ do
   wire.poll = function() error('reserving a candidate must not poll a request') end
   local saved = call('SlsHltbLibrary', { raw = json.encode({ games = inventory }) })
   assert(saved.success, saved.error)
+  assert(call('SlsHltbRefreshSettings').enabled == false, 'background lookups are off without consent')
+  assert(not call('SlsHltbRefreshNext').game, 'off must not reserve a title')
+  assert(call('SlsHltbRefreshFetch', { appid = inventory[1].appid }).skipped, 'guessing an ID cannot start a lookup')
+  assert(not call('SlsHltbRefreshSettings', { raw = '{"enabled":"true"}' }).success, 'only a boolean is accepted')
+  assert(call('SlsHltbRefreshSettings', { raw = '{"enabled":true}' }).enabled, 'explicit opt-in is durable')
   local seen = {}
   for i = 1, 20 do
     local game = call('SlsHltbRefreshNext').game
@@ -1195,7 +1204,11 @@ do
       table.concat(json.decode(options.data).searchTerms, ' ') or nil }
   end
   wire.poll = function(handle)
-    if not handle.post then return true, { status = 200, body = '{"token":"abcdabcdabcdabcd"}' } end
+    if not handle.post then
+      if mode == 'held-token' then return false end
+      return true, { status = 200, body = '{"token":"abcdabcdabcdabcd"}' }
+    end
+    if mode == 'no-match' then return true, { status = 200, body = '{"data":[]}' } end
     if mode == 'limited' then return true, { status = 429, body = '' } end
     if mode == 'refresh-token' then
       mode = 'normal'
@@ -1250,6 +1263,77 @@ do
   assert(call('SlsHltbPut', { raw = json.encode({ appid = game.appid, main = 2 }) }).success)
   assert(fetch(game).skipped, 'a manual correction made in flight must win')
   assert(read_store().games[tostring(game.appid)].main == 7200)
+
+  new_session()
+  inventory(553000, 1)
+  local manual = call('SlsHltbFetch', { appid = 553900, name = 'Manual Fixture' })
+  assert(manual.code == 'pending')
+  backend.min_fetch_interval = 60
+  game = reserve()
+  local before = requests
+  local throttled = call('SlsHltbRefreshFetch', { appid = game.appid })
+  backend.min_fetch_interval = 0
+  assert(throttled.code == 'throttled' and requests == before)
+  assert(fetch(game).success and requests == before + 2, 'throttle must leave the reservation retryable')
+
+  new_session()
+  mode = 'held-token'
+  inventory(554000, 1)
+  game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending' and requests == 1)
+  assert(call('SlsHltbRefreshSettings', { raw = '{"enabled":false}' }).enabled == false)
+  mode = 'normal'
+  assert(fetch(game).skipped and requests == 1, 'revocation must not start a search')
+  assert(not read_store().games[tostring(game.appid)], 'revocation must not save a result')
+  new_session()
+  assert(not reserve() and requests == 0, 'opt-out survives backend restart')
+  assert(call('SlsHltbRefreshSettings', { raw = '{"enabled":true}' }).enabled)
+
+  local cached_id, cached = 555001, { name = 'Budget Fixture 1', match = 'exact', main = 7200,
+    fetchedAt = os.time() - 40 * 86400 }
+  local function seed_cached()
+    write_store_file(store_path, { version = 1, games = { [tostring(cached_id)] = cached } })
+    touch(store_path)
+  end
+
+  seed_cached()
+  new_session()
+  mode = 'no-match'
+  inventory(555000, 1)
+  game = reserve()
+  assert(game and fetch(game).skipped)
+  local kept = read_store().games[tostring(cached_id)]
+  assert(kept.main == 7200 and kept.match == 'exact', 'a response with no match must retain cached timings')
+  assert(not backend.refresh_due(kept, os.time()), 'retained results must not retry on every restart')
+
+  new_session()
+  mode = 'held-token'
+  seed_cached()
+  game = reserve()
+  assert(call('SlsHltbRefreshFetch', { appid = game.appid }).code == 'pending')
+  assert(call('SlsHltbForget', { appid = game.appid }).removed)
+  mode = 'normal'
+  assert(fetch(game).skipped and requests == 1, 'Forget cancels an in-flight automatic fetch')
+  assert(not read_store().games[tostring(cached_id)])
+  new_session()
+  assert(not reserve(), 'a later background pass must not refill a forgotten entry')
+  assert(call('SlsHltbPut', { raw = json.encode({ appid = cached_id, main = 2 }) }).success)
+  assert(not read_store().autoIgnored[tostring(cached_id)], 'explicit Edit can restore a forgotten entry')
+
+  new_session()
+  seed_cached()
+  assert(call('SlsHltbGet').games[tostring(cached_id)].main == 7200)
+  game = reserve()
+  local rename = os.rename
+  os.rename = function(from, to)
+    if to == store_path then return nil, 'fixture write failure' end
+    return rename(from, to)
+  end
+  local ok, failed = pcall(fetch, game)
+  os.rename = rename
+  assert(ok and failed.code == 'unavailable', 'a failed refresh write must be reported')
+  assert(call('SlsHltbGames').games[tostring(cached_id)].main == 7200,
+    'an unsaved replacement must not leak into memoized reads')
   wire.start, wire.poll = nil, nil
 end
 
