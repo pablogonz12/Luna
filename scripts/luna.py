@@ -1195,6 +1195,9 @@ def bridge_status():
         if luna_host_running():
             return 'ok', ['Luna host is running; it loads add-ons directly (no Lumen bridge heartbeat).',
                           'Run luna selftest to check Steam attachment and add-on RPCs.']
+        if steam_running():
+            return 'warn', ['WARN: Steam is running but the standalone Luna host is not.',
+                            'Check the Luna service: systemctl --user is-active %s' % HOST_UNIT]
         return 'info', ['Luna host is not running; it loads add-ons directly (no Lumen bridge heartbeat).']
     data = read_json_file(bridge_heartbeat_path())
     data = data if isinstance(data, dict) else {}
@@ -8281,8 +8284,11 @@ def cmd_doctor(options):
     if flatpak_steam_only():
         print(FLATPAK_WARNING)
     print('\n== bridge ==')
-    for line in bridge_status()[1]:
+    bridge_level, bridge_lines = bridge_status()
+    for line in bridge_lines:
         print(line)
+    if host == 'luna' and bridge_level == 'warn':
+        code = EXIT_CORRUPT
     print('\n== launch options ==')
     findings = scan_launch_options()
     if not findings:
