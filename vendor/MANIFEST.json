@@ -49,12 +49,12 @@
           "source_path": "plugin/public/agent.js"
         },
         "public/panel.js": {
-          "sha256": "66c0ad61d3399cd76242ee2857945544fc97d76fd248fb179df36f1640421439",
+          "sha256": "0f80bbd15d65e8fd869ae9b5a92eb1db100c7a3cc37acadfcf4beb91cbf1a29d",
           "source_path": "plugin/public/panel.js"
         }
       },
       "plugin_version": "0.15.3",
-      "source_commit": "c1ff240f1f7748dfe0d122430a6a9d6466a3bbee",
+      "source_commit": "d7b2854eea57447a51c947879b0d18a706339872",
       "source_repo": "https://github.com/pablogonz12/Luna"
     },
     "playtime": {
