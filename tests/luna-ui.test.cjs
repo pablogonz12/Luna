@@ -12,7 +12,7 @@ const {mount,RPC_TIMEOUT,buildRows,buildHltbRows,findMenubar,restoreMainView,pre
   dailyBars,weeklySentence,weekTop,minutesText}=require('../addons/luna/plugin/public/panel.js');
 const agentApi=require('../addons/luna/plugin/public/agent.js');
 
-function fakeDom(){
+function fakeDom(onContentWrite){
   const registry={};
   const created=[];
   const listeners={};
@@ -69,6 +69,7 @@ function fakeDom(){
     Object.defineProperty(element,'innerHTML',{
       get:()=>markup,
       set(value){
+        if(onContentWrite)onContentWrite(element);
         markup=String(value);
         ownText=markup.replace(/<svg[\s\S]*?<\/svg>/g,'').replace(/<[^>]*>/g,'');
         element.__resetChildren();
@@ -78,7 +79,7 @@ function fakeDom(){
       get:()=>element.children.length
         ? Array.from(element.children).map(child=>child.textContent).join('')
         : ownText,
-      set(value){ownText=String(value);markup='';element.__resetChildren();},
+      set(value){if(onContentWrite)onContentWrite(element);ownText=String(value);markup='';element.__resetChildren();},
     });
     Object.defineProperty(element,'innerText',{get:()=>element.textContent});
     created.push(element);
@@ -398,6 +399,7 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
   const channelsState=Object.assign({values:{lumen:'stable',plugin:'stable',slsteam_moon:'stable'},
     file:'/home/tester/.local/share/Lumen/update-channels.json',at:Math.floor(Date.now()/1000),
     output:'lumen stable'},channels||{});
+  let hltbAutoEnabled=false;
   const w={
     document,
     localStorage:{getItem:key=>storage.has(key)?storage.get(key):null,
@@ -472,6 +474,10 @@ function fakeWindow(document,{get,presence,compressor,hltb,fetchFailure,fetchPen
       if(fn==='SlsCompressorRun')return JSON.stringify({success:true,job:{action:payload.action,running:true}});
       if(fn==='SlsCompressorCancel')return JSON.stringify({success:true,cancelled:true});
       if(fn==='SlsHltbGet')return JSON.stringify(hltbState);
+      if(fn==='SlsHltbRefreshSettings'){
+        if(typeof payload.enabled==='boolean')hltbAutoEnabled=payload.enabled;
+        return JSON.stringify({success:true,enabled:hltbAutoEnabled,supported:true});
+      }
       if(fn==='SlsHltbFetch'){
         // The non-blocking backend answers 'pending' until the site replies.
         if(fetchPending&&(pendingSeen.get(payload.appid)||0)<fetchPending){
@@ -1492,6 +1498,25 @@ test('the HowLongToBeat page lists cached times, missing games and fetches on de
     'the fetched row must show its times');
 });
 
+test('the HowLongToBeat page discloses background title sharing before opt-in',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const {calls,storage,overlay}=await openHltbPage(document,{hltb:hltbFixture()});
+  assert.match(textOf(overlay),/sends a limited number of game titles to HowLongToBeat/);
+  const changes=()=>calls.filter(call=>call.fn==='SlsHltbRefreshSettings'&&'enabled' in call.payload);
+  assert.deepEqual(changes(),[],'opening the page must not enable refresh');
+  const enable=findNode(overlay,node=>node.textContent==='Enable background refresh');
+  assert.ok(enable&&!enable.disabled);
+  await enable.onclick();
+  assert.deepEqual(changes().map(call=>call.payload),[{enabled:true}]);
+  assert.ok(storage.get('slsLunaHltbAutoChanged'),'the agent is notified only after the backend save');
+  const disable=findNode(document.getElementById('sls-luna-overlay'),
+    node=>node.textContent==='Turn off background refresh');
+  assert.ok(disable&&!disable.disabled);
+  await disable.onclick();
+  assert.deepEqual(changes().map(call=>call.payload),[{enabled:true},{enabled:false}]);
+});
+
 test('a pending HowLongToBeat fetch is polled until the record arrives',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);
@@ -2479,6 +2504,52 @@ test('store mode hides followed games when the backend switch is on',async()=>{
   assert.equal(followedOnly.getAttribute('data-sls-luna-hidden'),undefined,
     'showing again must unmark every tile');
   assert.match(chip.children[0].innerHTML,/showing every tile/);
+});
+
+test('store filter settles after a real change without scheduling itself again',async()=>{
+  let notify, scans=0, marks=0;
+  const records=[], queued=[];
+  const document=fakeDom(element=>{
+    if(notify && element.parentNode && element.parentNode.id==='sls-luna-store-chip'){
+      records.push({type:'childList',target:element});
+    }
+  });
+  const tile=id=>{
+    const node=document.createElement('a');
+    const set=node.setAttribute;
+    node.setAttribute=(key,val)=>{if(key==='data-sls-luna-hidden')marks++;set(key,val);};
+    node.setAttribute('data-ds-appid',id);
+    document.body.appendChild(node);
+    return node;
+  };
+  const query=document.querySelectorAll;
+  document.querySelectorAll=selector=>{if(selector==='[data-ds-appid]')scans++;return query(selector);};
+  const {w}=fakeWindow(document,{prefs:{store_hide_followed:true}});
+  w.location={hostname:'store.steampowered.com',pathname:'/'};
+  w.fetch=async()=>({ok:true,json:async()=>({rgFollowedApps:[111,222]})});
+  w.MutationObserver=class{constructor(fn){this.fn=fn;}observe(){notify=this.fn;}disconnect(){}};
+  w.setTimeout=fn=>queued.push(fn);
+  // One debounce, then deliver the resulting child-list records as CEF would.
+  // Never drain an unbounded queue: an idle filter must reach a fixed point.
+  const tick=()=>{
+    assert.equal(queued.length,1);
+    queued.shift()();
+    if(records.length)notify(records.splice(0));
+  };
+  tile('111');
+  mount(w);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(scans,1);
+  assert.equal(marks,1);
+  const added=tile('222');
+  notify([{type:'childList',target:document.body,addedNodes:[added]}]);
+  tick();
+  assert.equal(added.getAttribute('data-sls-luna-hidden'),'');
+  assert.match(document.getElementById('sls-luna-store-chip').children[0].innerHTML,/<b>2<\/b>/);
+  if(queued.length)tick(); // A single follow-up after changing the visible count is fine.
+  assert.equal(queued.length,0,'unchanged chip children must not schedule another scan');
+  assert.ok(scans<=3,'initial scan, external change, and at most one settling scan');
+  assert.equal(marks,2,'already-hidden tiles must not be remarked on each pass');
 });
 
 test('store mode stays quiet when the switch is off or the page is search',async()=>{
