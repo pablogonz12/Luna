@@ -1918,6 +1918,57 @@ def _safe_extract(bundle, extract_dir):
             tar.extractall(extract_dir)
 
 
+def _bundle_version_key(value):
+    """Strict SemVer precedence for a safety decision, not a best-effort label."""
+    if not isinstance(value, str) or len(value) > 128:
+        return None
+    match = re.fullmatch(
+        r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+        r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?'
+        r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?', value)
+    if not match:
+        return None
+    pre = match[4].split('.') if match[4] else ()
+    if any(part.isdigit() and len(part) > 1 and part.startswith('0') for part in pre):
+        return None
+    parts = tuple((0, int(part)) if part.isdigit() else (1, part) for part in pre)
+    return (int(match[1]), int(match[2]), int(match[3]), not pre, parts)
+
+
+def _bundle_version_problem(root, version):
+    """Compare the verified payload with the actual installed add-on, if any."""
+    candidate = _bundle_version_key(version)
+    try:
+        plugin = json.loads((root / 'addons/luna/plugin/plugin.json').read_text())
+    except (OSError, ValueError):
+        return 'cannot determine the bundled Luna version'
+    if candidate is None or not isinstance(plugin, dict) or plugin.get('version') != version:
+        return 'the bundled Luna version is invalid or disagrees with its manifest'
+
+    path = addons_dir() / 'luna' / 'plugin.json'
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        # A fresh install has no upgrade floor. Do not compare with the source
+        # checkout's version, as installed_version() normally falls back to it.
+        return ''
+    except OSError:
+        return 'cannot safely check the installed Luna version'
+    if not stat.S_ISREG(info.st_mode):
+        return 'cannot safely check the installed Luna version'
+    try:
+        installed = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return 'cannot safely check the installed Luna version'
+    current = installed.get('version') if isinstance(installed, dict) else None
+    floor = _bundle_version_key(current)
+    if floor is None:
+        return 'cannot safely compare an invalid installed Luna version'
+    if candidate < floor:
+        return 'bundle Luna %s is older than installed Luna %s; refusing to downgrade' % (version, current)
+    return ''
+
+
 def install_bundle(bundle, only=None, dry_run=False):
     """Verify a bundle and run the installer inside it."""
     bundle = Path(bundle)
@@ -1981,6 +2032,10 @@ def install_bundle(bundle, only=None, dry_run=False):
             for problem in problems:
                 print('  - %s' % problem, file=sys.stderr)
             return 1
+        version_problem = _bundle_version_problem(root, version)
+        if version_problem:
+            print('REFUSING: %s' % version_problem, file=sys.stderr)
+            return EXIT_REFUSED
         print('bundle : %s (Luna %s, manifest verified)' % (bundle.name, version))
         # Add-on updates must not undo a deliberate client update from Health.
         command = [sys.executable, str(script), 'install', '--force']
