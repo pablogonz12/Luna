@@ -3602,6 +3602,91 @@ def steam_home():
     return alternate.resolve() if not native.exists() and alternate.is_dir() else native
 
 
+OPTISCALER_LOADERS = ('dxgi.dll', 'winmm.dll', 'version.dll')
+
+
+def _optiscaler_game_root(appid):
+    """Prove the Steam app and game directory independently of OptiClient."""
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', appid):
+        raise ValueError('Enter a Steam app ID.')
+    steamapps = steam_home().resolve() / 'steamapps'
+    folders = steamapps / 'libraryfolders.vdf'
+    libraries = {steamapps}
+    if folders.exists():
+        with folders.open(encoding='utf-8') as handle:
+            library_vdf = handle.read(2 * 1024 * 1024 + 1)
+        if len(library_vdf) > 2 * 1024 * 1024:
+            raise ValueError('Steam library list is too large to verify.')
+        entries = parse_vdf(library_vdf).get('libraryfolders', {})
+        if not isinstance(entries, dict):
+            raise ValueError('Could not verify the Steam library list.')
+        for index, value in entries.items():
+            if not index.isdecimal():
+                continue
+            path = value.get('path') if isinstance(value, dict) else value
+            if path and Path(path).is_absolute():
+                # Canonicalize the library root to handle Steam library aliases.
+                libraries.add(Path(path).resolve() / 'steamapps')
+    matches = [directory / ('appmanifest_%s.acf' % appid) for directory in libraries]
+    matches = [manifest for manifest in matches if manifest.exists() or manifest.is_symlink()]
+    if not matches:
+        raise ValueError('No manifest found for this app in the Steam libraries.')
+    if len(matches) != 1:
+        raise ValueError('This app has manifests in multiple Steam libraries; no target chosen.')
+    manifest = matches[0]
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError('The Steam app manifest must be a regular file.')
+    with manifest.open(encoding='utf-8') as handle:
+        raw = handle.read(256 * 1024 + 1)
+    if len(raw) > 256 * 1024:
+        raise ValueError('Steam app manifest is too large to verify.')
+    game = parse_vdf(raw).get('AppState', {})
+    name = game.get('installdir') if isinstance(game, dict) else None
+    if (not isinstance(name, str) or name in ('', '.', '..')
+            or any(c in name for c in ('/', '\\', '\0')) or game.get('appid') != appid):
+        raise ValueError('The Steam app manifest does not identify a valid game directory.')
+    common = manifest.parent / 'common'
+    root = common / name
+    if root.resolve(strict=True) != root or not root.is_dir():
+        raise ValueError('The game directory must not traverse a symlink.')
+    return root
+
+
+def optiscaler_preview(appid, executable, loader):
+    """Inventory a core install beside a user-selected Windows executable."""
+    if loader not in OPTISCALER_LOADERS:
+        raise ValueError('Choose a supported OptiScaler loader name.')
+    relative = PurePosixPath(executable)
+    if (relative.is_absolute() or '..' in relative.parts or len(executable) > 512
+            or relative.suffix.lower() != '.exe'
+            or any(c in executable for c in ('\\', '\0', '\r', '\n'))):
+        raise ValueError('Enter a Windows executable relative to the Steam game folder.')
+    root = _optiscaler_game_root(appid)
+    target_exe = root / relative
+    if target_exe.resolve() != target_exe or not target_exe.is_file():
+        raise ValueError('The executable must be a regular, non-symlink file in the game folder.')
+    target = target_exe.parent
+    files = [{'name': name, 'existing': []} for name in (loader, 'OptiScaler.ini')]
+    by_name = {item['name'].lower(): item for item in files}
+    for entry in target.iterdir():
+        item = by_name.get(entry.name.lower())
+        if item is not None:
+            item['existing'].append(entry.name)
+    for item in files:
+        item['existing'].sort()
+    return {'appid': appid, 'executable': str(target_exe), 'target': str(target), 'files': files}
+
+
+def cmd_optiscaler(options):
+    try:
+        plan = optiscaler_preview(options.appid, options.exe, options.loader)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_REFUSED
+    print(json.dumps(plan))
+    return EXIT_OK
+
+
 def steam_tools_files():
     """SLSsteam binaries whose unexpected change invalidates a pin."""
     base = home() / '.local/share/SLSsteam'
@@ -9116,6 +9201,7 @@ def build_parser():
                           ('reconcile', cmd_reconcile),
                           ('backup', cmd_backup_locked), ('restore', cmd_restore_locked),
                           ('steam', cmd_steam_guard),
+                          ('optiscaler', cmd_optiscaler),
                           ('refresh', cmd_refresh_locked),
                           ('bootstrap', cmd_bootstrap),
                           ('update-all', cmd_update_all),
@@ -9145,6 +9231,11 @@ def build_parser():
             child.add_argument('--out', metavar='FILE',
                                help='where --report writes (default '
                                     '~/luna-report-<timestamp>.txt)')
+        if name == 'optiscaler':
+            child.add_argument('action', choices=('preview',), help='preview without changing files')
+            child.add_argument('appid', help='Steam app ID')
+            child.add_argument('--exe', required=True, help='Windows executable relative to the game directory')
+            child.add_argument('--loader', required=True, choices=OPTISCALER_LOADERS)
         if name == 'install':
             child.add_argument('--lumen', action='store_true',
                                help='opt in to the Lumen stack: pin Steam, install Lumen/LuaTools/'
