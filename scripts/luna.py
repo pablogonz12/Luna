@@ -1935,37 +1935,109 @@ def _bundle_version_key(value):
     return (int(match[1]), int(match[2]), int(match[3]), not pre, parts)
 
 
+def _bundle_regular_file(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError('%s is not a regular file' % path.name)
+    return path
+
+
+def _bundle_json_object(path):
+    data = json.loads(_bundle_regular_file(path).read_text())
+    if not isinstance(data, dict):
+        raise ValueError('%s is not a JSON object' % path.name)
+    return data
+
+
+def _installed_runtime_luna_version(tools):
+    """Return the version evidence for a complete, hash-bound installed updater."""
+    interrupted = ('runtime.new', 'runtime.old', 'install-in-progress.json')
+    if any(os.path.lexists(tools / name) for name in interrupted):
+        raise ValueError('an installed Luna runtime update appears interrupted')
+    runtime = tools / 'runtime'
+    script = tools / 'luna.py'
+    if not (os.path.lexists(runtime) or os.path.lexists(script)):
+        return None
+    plugin_rel = 'addons/luna/plugin/plugin.json'
+    vendor_rel = 'vendor/MANIFEST.json'
+    try:
+        if runtime.is_symlink():
+            raise ValueError('linked runtime')
+        manifest = _bundle_json_object(runtime / RUNTIME_MANIFEST)
+        if sha256(_bundle_regular_file(script)) != manifest['lunaSha256']:
+            raise ValueError('installed updater does not match its runtime')
+        for rel in (plugin_rel, vendor_rel):
+            if sha256(_bundle_regular_file(runtime / rel)) != manifest['files'][rel]:
+                raise ValueError('installed runtime version files do not match their hashes')
+        plugin_version = _bundle_json_object(runtime / plugin_rel).get('version')
+        entry = _bundle_json_object(runtime / vendor_rel)['addons']['luna']
+        plugin_hash = manifest['files'][plugin_rel]
+        if (plugin_version != entry['plugin_version'] or _bundle_version_key(plugin_version) is None
+                or plugin_hash != entry['files']['plugin.json']['sha256']):
+            raise ValueError('installed runtime versions do not agree')
+        return plugin_version, plugin_hash
+    except (OSError, KeyError, TypeError, ValueError):
+        raise ValueError('cannot verify the installed Luna runtime version') from None
+
+
+def _installed_bundle_floor():
+    """Find the newest verified version, including a partial install's runtime."""
+    addons = addons_dir()
+    core = addons / 'luna/plugin.json'
+    evidence = []
+    if os.path.lexists(core):
+        version = _bundle_json_object(core).get('version')
+        if _bundle_version_key(version) is None:
+            raise ValueError('cannot safely compare an invalid installed Luna version')
+        evidence.append((version, sha256(core)))
+
+    tools = luna_tools_dir()
+    runtimes = [tools]
+    if tools != luna_state_dir():
+        runtimes.append(luna_state_dir() / 'rescue')
+    for installed in runtimes:
+        verified = _installed_runtime_luna_version(installed)
+        if verified:
+            evidence.append(verified)
+
+    # Every partial install refreshes this receipt and the shared runtime,
+    # even when the visible Luna add-on was not selected. Do not trust a
+    # higher receipt label on its own: bind it to a verified payload version.
+    receipt = addons / 'luna-manifest.json'
+    if os.path.lexists(receipt):
+        snapshot = _bundle_json_object(receipt)
+        claimed = (snapshot['versions']['luna'], snapshot['files']['luna']['plugin.json'])
+        if claimed not in evidence:
+            raise ValueError('cannot verify the installed Luna version receipt')
+
+    if evidence:
+        return max((version for version, _ in evidence), key=_bundle_version_key)
+    if any(os.path.lexists(addons / name) for name in (*ADDONS, 'bridge.lua')):
+        raise ValueError('cannot find a verified Luna version in an existing install')
+    launcher = home() / '.local/bin/luna'
+    if not launcher.is_symlink() and launcher.is_file() and ours_cli_launcher(launcher):
+        raise ValueError('cannot find a verified Luna version in an existing install')
+    return None  # truly fresh: no add-ons, version receipt or managed runtime/CLI
+
+
 def _bundle_version_problem(root, version):
-    """Compare the verified payload with the actual installed add-on, if any."""
+    """Compare the verified payload with all installed bundle version evidence."""
     candidate = _bundle_version_key(version)
     try:
-        plugin = json.loads((root / 'addons/luna/plugin/plugin.json').read_text())
+        plugin = _bundle_json_object(root / 'addons/luna/plugin/plugin.json')
     except (OSError, ValueError):
         return 'cannot determine the bundled Luna version'
-    if candidate is None or not isinstance(plugin, dict) or plugin.get('version') != version:
+    if candidate is None or plugin.get('version') != version:
         return 'the bundled Luna version is invalid or disagrees with its manifest'
 
-    path = addons_dir() / 'luna' / 'plugin.json'
     try:
-        info = path.lstat()
-    except FileNotFoundError:
-        # A fresh install has no upgrade floor. Do not compare with the source
-        # checkout's version, as installed_version() normally falls back to it.
-        return ''
-    except OSError:
+        floor = _installed_bundle_floor()
+    except ValueError as error:
+        return str(error)
+    except (OSError, KeyError, TypeError):
         return 'cannot safely check the installed Luna version'
-    if not stat.S_ISREG(info.st_mode):
-        return 'cannot safely check the installed Luna version'
-    try:
-        installed = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return 'cannot safely check the installed Luna version'
-    current = installed.get('version') if isinstance(installed, dict) else None
-    floor = _bundle_version_key(current)
-    if floor is None:
-        return 'cannot safely compare an invalid installed Luna version'
-    if candidate < floor:
-        return 'bundle Luna %s is older than installed Luna %s; refusing to downgrade' % (version, current)
+    if floor is not None and candidate < _bundle_version_key(floor):
+        return ('bundle Luna %s is older than installed Luna %s; refusing to downgrade'
+                % (version, floor))
     return ''
 
 
