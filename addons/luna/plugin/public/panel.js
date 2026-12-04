@@ -2547,11 +2547,18 @@
       const luna = stats.luna || {};
       const library = stats.library || {};
       const summary = (compressor && compressor.status && compressor.status.summary) || {};
-      const measuredSaved = (Number(compression.saved_bytes) || 0) + (Number(dedupe.saved_bytes) || 0);
+      const zstdSaved = compression.saved_bytes;
+      const dedupeSaved = dedupe.saved_bytes;
+      // Dedupe records physical growth as a negative delta. Opposite-sign
+      // safe integers cannot overflow when added.
+      const measuredSaved = Number.isSafeInteger(zstdSaved) && zstdSaved >= 0
+        && Number.isSafeInteger(dedupeSaved)
+        && (dedupeSaved <= 0 || zstdSaved <= Number.MAX_SAFE_INTEGER - dedupeSaved)
+        ? formatSize(zstdSaved + dedupeSaved, 'bytes') : 'Unavailable';
 
       const cards = document.createElement('div');
       cards.className = 'sls-luna-stat';
-      [['Measured saved', formatSize(measuredSaved, 'bytes'), 'ZSTD + deduplication'],
+      [['Measured saved', measuredSaved, 'ZSTD + deduplication'],
        ['Library on disk', formatSize(library.bytes, 'bytes'), (Number(library.games) || 0) + ' games in the last scan'],
        ['Compacted', (Number(summary.compacted) || 0) + ' / ' + (Number(summary.game_count) || 0), 'games done'],
        ['Luna passes', formatSize(luna.saved_bytes, 'bytes'), (Number(luna.measured) || 0) + ' games with savings']]

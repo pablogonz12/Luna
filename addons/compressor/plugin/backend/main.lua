@@ -545,6 +545,18 @@ local function top_list(list, count)
   return out
 end
 
+-- These byte counts cross the JSON boundary into the JS panel. Check before
+-- adding so neither Lua integer wraparound nor an unsafe JS total shows as a
+-- measurement. Nil omits only that aggregate, not its underlying rows.
+local MAX_STATS_BYTES = math.min(math.maxinteger, 9007199254740991)
+local function add_stats_bytes(total, bytes)
+  -- A legacy decimal or exponent can yield a whole byte as a Lua float.
+  -- Normalize without rounding before the range check or the addition.
+  local whole = math.tointeger(bytes)
+  if total == nil or whole == nil or whole < 0 or whole > MAX_STATS_BYTES - total then return nil end
+  return total + whole
+end
+
 -- Everything the Stats tab shows, in one read-only pass over small files.
 local function build_stats(status, queue)
   local state = M.parse_state_db(read_text(TOOL_STATE_FILE))
@@ -553,9 +565,9 @@ local function build_stats(status, queue)
   table.sort(measured, function(a, b) return a.saved_bytes > b.saved_bytes end)
   local original, disk, saved = 0, 0, 0
   for _, entry in ipairs(measured) do
-    original = original + entry.original_bytes
-    disk = disk + entry.disk_bytes
-    saved = saved + entry.saved_bytes
+    original = add_stats_bytes(original, entry.original_bytes)
+    disk = add_stats_bytes(disk, entry.disk_bytes)
+    saved = add_stats_bytes(saved, entry.saved_bytes)
   end
   -- Luna's own passes: the queue driver records the ZSTD bytes each game
   -- reclaimed, which works even when the tool kept no MiB ledger.

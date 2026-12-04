@@ -629,6 +629,42 @@ local zero_disk = explicit.measured[1]
 assert(zero_disk.name == 'Zero' and zero_disk.disk_bytes == 0 and zero_disk.saved_bytes == 1024 * 1048576,
   'a measured on-disk zero is still valid')
 
+-- Each measured row fits an exact JS integer, but two such rows do not.
+-- Use the observer RPC so this malformed ledger never starts a tool pass.
+do
+  local path = tool_state_dir .. '/compressed_games.db'
+  local original = assert(read(path))
+  local function observe(rows)
+    write_file(path, rows)
+    local observed = call(reg, 'SlsCompressorGet', '{"observe":true}')
+    assert(observed.success and not observed.autoStarted, 'Stats must be readable without starting a pass')
+    return observed.stats.compression
+  end
+  local compression = observe(
+    '/fixture/LargeA|LargeA|1|n/a|0B|n/a|4294967296|4294967296|0\n'
+    .. '/fixture/LargeB|LargeB|2|n/a|0B|n/a|4294967296|4294967296.0|0e0\n'
+    .. '/fixture/Unknown|Unknown|3|1G|n/a|n/a|0|1024|\n')
+  -- A whole byte expressed with a decimal is valid right up to 2^53 - 1.
+  local at_limit = observe('/fixture/Limit|Limit|1|n/a|0B|n/a|0|8589934591.99999904632568359375|0.0\n')
+  -- This legacy numeric spelling would give a quarter of a byte; never round
+  -- it into a measured aggregate or hide the independently known original.
+  local fractional = observe('/fixture/Fraction|Fraction|1|1G|n/a|n/a|0|1024|2.384185791015625e-7\n')
+  write_file(path, original)
+  assert(compression.records == 3 and compression.measured == 2 and #compression.games == 2,
+    'an unavailable sum must preserve measured and unmeasured history counts')
+  assert(compression.original_bytes == nil and compression.saved_bytes == nil,
+    'an unrepresentable total must be unavailable, not a wrapped or rounded number')
+  assert(compression.disk_bytes == 0, 'an independently measured zero total must still be kept')
+  assert(compression.games[1].saved_bytes == 4294967296 * 1048576
+    and compression.games[2].saved_bytes == 4294967296 * 1048576,
+    'individually representable measurements must still be available')
+  assert(at_limit.saved_bytes == 9007199254740991 and at_limit.disk_bytes == 0,
+    'an exact whole-byte decimal at the limit must not be rejected or rounded')
+  assert(fractional.records == 1 and fractional.original_bytes == 1024 * 1048576
+    and fractional.disk_bytes == nil and fractional.saved_bytes == nil,
+    'a fractional byte must not invalidate an independent known total or imply zero')
+end
+
 local parsed_dedupe = plugin.parse_dedupe_history(read(tool_state_dir .. '/dedupe_physical_history.db'))
 assert(parsed_dedupe.passes == 3 and parsed_dedupe.directories == 2, 'dedupe passes were miscounted')
 assert(parsed_dedupe.saved_bytes == 104857600 + 524288, 'the latest measurement per directory must win')

@@ -2812,6 +2812,30 @@ test('the compressor Stats tab charts the measured ledgers and can refresh them'
   assert.ok(call&&call.payload.action==='recheck','the measurement must run the recheck action');
 });
 
+test('the Compressor Stats total is unavailable rather than showing partial or rounded savings',async()=>{
+  for(const [zstd,dedupe,expected] of [
+    [undefined,4096,'Unavailable'],
+    [Number.MAX_SAFE_INTEGER,1,'Unavailable'],
+    [Number.MAX_SAFE_INTEGER,0.25,'Unavailable'],
+    [2048,-1024,'1.0 KiB'],
+    [0,0,'0 B'],
+  ]){
+    const document=fakeDom();
+    menubarFixture(document,true);
+    const stats={compression:{records:1,measured:1,saved_bytes:zstd,
+        games:[{name:'Known game',original_bytes:4096,saved_bytes:zstd===0?0:2048}]},
+      dedupe:{saved_bytes:dedupe,entries:[]},luna:{games:[]},library:{games:0,bytes:0}};
+    const {w,calls}=fakeWindow(document,{compressor:compressorFixture({stats})});
+    mount(w);
+    const overlay=await openCompressor(document,'Stats');
+    const label=findNode(overlay,node=>node.tagName==='I'&&node.textContent.startsWith('Measured saved'));
+    assert.ok(label,'the measured savings card must still be present');
+    assert.equal(label.parentNode.children[0].textContent,expected);
+    assert.match(textOf(overlay),/Known game/,'an unavailable total must not hide a measured row');
+    assert.ok(!calls.some(call=>call.fn==='SlsCompressorRun'),'opening Stats must not start a pass');
+  }
+});
+
 for(const [state,reply] of [
   ['rejected',()=>Promise.reject(Error('temporarily offline'))],
   ['missing',()=>JSON.stringify({success:true,version:'old'})],
