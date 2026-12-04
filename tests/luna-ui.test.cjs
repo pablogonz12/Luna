@@ -2001,31 +2001,59 @@ test('the auto picker fills every slot and asks the agent for a live refresh',as
   assert.deepEqual(live.kinds,['grid','wide','hero','logo'],'icon has no live slot and is skipped');
 });
 
-test('beta features stay hidden until the Settings switch is on',async()=>{
+test('beta features stay hidden until the Settings switch is on',async t=>{
   const document=fakeDom();
+  let focused=document.body;
+  Object.defineProperty(document,'activeElement',{get:()=>focused});
+  const create=document.createElement;
+  document.createElement=tag=>{
+    const node=create(tag);
+    node.focus=()=>{focused=node;};
+    return node;
+  };
   menubarFixture(document,true);
   const {w,storage}=fakeWindow(document,{});
   mount(w);
+  t.after(()=>w.__SlsLunaTeardown());
   document.getElementById('sls-luna-btn').click();
-  await new Promise(resolve=>setTimeout(resolve,30));
-  let overlay=document.getElementById('sls-luna-overlay');
-  assert.match(textOf(overlay),/Settings/,'the Settings tab must exist');
-  assert.doesNotMatch(textOf(overlay),/SteamGridDB/,'beta pages must be hidden by default');
-  const settings=findNode(overlay,node=>(node.className||'').startsWith('sls-luna-tab')
-    &&node.textContent==='Settings');
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  await tick();
+  const overlay=()=>document.getElementById('sls-luna-overlay');
+  const settings=lunaCategoryTab(document,'Settings');
+  assert.ok(settings,'the Settings tab must exist');
+  assert.equal(lunaCategoryTab(document,'SteamGridDB'),null,'beta pages must be hidden by default');
+  assert.equal(lunaCategoryTab(document,'Graphics'),null);
   settings.onclick();
-  await new Promise(resolve=>setTimeout(resolve,20));
-  overlay=document.getElementById('sls-luna-overlay');
-  assert.match(textOf(overlay),/Show beta features/,'the switch must be on the Settings page');
-  assert.match(textOf(overlay),/hidden/,'the page must say beta pages are hidden');
-  const row=findNode(overlay,node=>node.className==='sls-luna-row'
-    &&(node.textContent||'').includes('Show beta features'));
-  const switchBox=findNode(row,node=>(node.className||'').startsWith('sls-luna-switch'));
-  switchBox.onclick();
-  await new Promise(resolve=>setTimeout(resolve,20));
+  await tick();
+  const betaSwitch=()=>{
+    const row=findNode(overlay(),node=>node.className==='sls-luna-row'
+      &&(node.textContent||'').includes('Show beta features'));
+    return findNode(row,node=>(node.className||'').startsWith('sls-luna-switch'));
+  };
+  const off=betaSwitch();
+  assert.ok(off,'the switch must be on the Settings page');
+  assert.equal(off.tagName,'BUTTON','the beta switch needs native Tab, Space and Enter behavior');
+  assert.equal(off.type,'button');
+  assert.equal(off.getAttribute('role'),'switch');
+  assert.equal(off.getAttribute('aria-label'),'Show beta features');
+  assert.equal(off.getAttribute('aria-checked'),'false');
+  off.focus();
+  off.onclick(); // Exercise the same click action a native button receives from keyboard input.
+  await tick();
+  const on=betaSwitch();
+  assert.equal(document.activeElement,on,'keep focus on the replacement after enabling beta');
+  assert.equal(on.getAttribute('aria-checked'),'true');
   assert.equal(storage.get('slsLunaBeta'),'1','the switch must persist');
-  overlay=document.getElementById('sls-luna-overlay');
-  assert.match(textOf(overlay),/SteamGridDB/,'turning it on must reveal the beta tab');
+  assert.ok(lunaCategoryTab(document,'SteamGridDB'),'turning it on must reveal the beta tab');
+  assert.ok(lunaCategoryTab(document,'Graphics'));
+  on.onclick();
+  await tick();
+  const again=betaSwitch();
+  assert.equal(document.activeElement,again,'keep focus on the replacement after disabling beta');
+  assert.equal(again.getAttribute('aria-checked'),'false');
+  assert.equal(storage.get('slsLunaBeta'),'0');
+  assert.equal(lunaCategoryTab(document,'SteamGridDB'),null);
+  assert.equal(lunaCategoryTab(document,'Graphics'),null);
 });
 
 test('an artwork request with beta off points at the Settings switch',async()=>{
