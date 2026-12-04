@@ -1058,6 +1058,9 @@
     // moment this page received it) and the one text node that counts up.
     let graphicsCheckedAt = 0;
     let graphicsAgeNode = null;
+    // The Graphics pane can be rebuilt while its report or a preview loads.
+    const optiPreview = { fields: { appid: '', exe: '', loader: '' }, busy: false, lines: [] };
+    const optiPreviewViews = new WeakMap();
     let lunaInfo = null;
     let lunaHealth = null;
     let lunaUpdate = null;
@@ -2981,7 +2984,9 @@
        the backend value is mirrored down so the agent keeps reading
        localStorage. Idempotent: refresh() runs it on every open. */
     async function migratePrefs() {
-      const prefs = (lunaInfo && lunaInfo.prefs) || {};
+      const prefs = lunaInfo && lunaInfo.prefs;
+      // A missing or malformed snapshot is not a backend with unset choices.
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return;
       const patch = {};
       if (prefs.beta === undefined && localItem(BETA_KEY) === '1') patch.beta = true;
       if (prefs.hltb_order === undefined && localItem(HLTB_ORDER_KEY) === 'long') patch.hltb_order = 'long';
@@ -3190,7 +3195,8 @@
     let shelfIdleHandle = null;
     let shelfQueue = [];
     let shelfScheduled = false;
-    let shelfPendingRoots = [];
+    // Repeated notifications for the same fiber must share one debounce slot.
+    const shelfPendingRoots = new Set();
     let shelfPassRunning = false;
     let shelfPassStart = 0;
     let shelfSeen = new WeakSet();
@@ -3359,10 +3365,11 @@
       if (shelfTimer) return;
       shelfTimer = (w.setTimeout || setTimeout)(() => {
         shelfTimer = null;
-        if (tornDown === true) { shelfPendingRoots.length = 0; return; }
         // A hidden window has nothing to show; the fallback pass catches up.
-        if (document.hidden === true) { shelfPendingRoots.length = 0; return; }
-        requestShelfWalk(shelfPendingRoots.splice(0));
+        if (tornDown === true || document.hidden === true) { shelfPendingRoots.clear(); return; }
+        const roots = Array.from(shelfPendingRoots);
+        shelfPendingRoots.clear();
+        requestShelfWalk(roots);
       }, delay == null ? 0 : delay);
     }
     /* Mutation filter: only element nodes Steam added outside Luna's UI can
@@ -3385,10 +3392,10 @@
           if (lunaOwned(node)) continue;
           const fiber = fiberOfNode(node);
           if (!fiber) continue;
-          if (shelfPendingRoots.length < SHELF_ROOT_CAP) shelfPendingRoots.push(fiber);
+          if (shelfPendingRoots.size < SHELF_ROOT_CAP) shelfPendingRoots.add(fiber);
           relevant = true;
         }
-        if (shelfPendingRoots.length >= SHELF_ROOT_CAP) break;
+        if (shelfPendingRoots.size >= SHELF_ROOT_CAP) break;
       }
       if (!relevant) return;
       scheduleShelfRefresh(SHELF_DEBOUNCE_MS);
@@ -4705,7 +4712,88 @@
           line((entry.kind === 'client' ? 'Client: ' : 'Files: ') + entry.path);
         });
       }
-      line('Per-game OptiScaler management is planned; today Luna only reports what exists.');
+      line('Read-only target check: only the selected loader and OptiScaler.ini are listed, not a complete install diff. No payload, ownership, compatibility, backup or restore is verified; nothing is installed.');
+      const appid = document.createElement('input');
+      appid.placeholder = 'Steam app ID';
+      appid.setAttribute('aria-label', 'Steam app ID');
+      appid.inputMode = 'numeric';
+      appid.maxLength = 10;
+      const executable = document.createElement('input');
+      executable.placeholder = 'Game executable (e.g. bin/Game.exe)';
+      executable.setAttribute('aria-label', 'Game executable relative to the install folder');
+      executable.maxLength = 512;
+      const loader = document.createElement('select');
+      loader.setAttribute('aria-label', 'OptiScaler loader');
+      ['', 'dxgi.dll', 'winmm.dll', 'version.dll'].forEach(name => {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name || 'Choose a loader';
+        loader.appendChild(option);
+      });
+      const preview = document.createElement('button');
+      preview.className = 'sls-luna-btn secondary';
+      preview.textContent = 'Preview OptiScaler install';
+      const result = document.createElement('div');
+      result.className = 'sls-luna-note';
+      result.setAttribute('aria-live', 'polite');
+      const fields = { appid, exe: executable, loader };
+      const readFields = () => ({
+        appid: appid.value || '', exe: executable.value || '', loader: loader.value || '',
+      });
+      const paintPreview = () => {
+        for (const control of [appid, executable, loader, preview]) control.disabled = optiPreview.busy;
+        result.textContent = optiPreview.busy ? 'Checking game files…' : '';
+        if (optiPreview.busy) return;
+        for (const text of optiPreview.lines) {
+          const row = document.createElement('div');
+          row.textContent = text;
+          result.appendChild(row);
+        }
+      };
+      for (const key of Object.keys(fields)) fields[key].value = optiPreview.fields[key];
+      const rememberFields = () => {
+        if (optiPreview.busy) return;
+        const next = readFields();
+        if (Object.keys(fields).every(key => next[key] === optiPreview.fields[key])) return;
+        optiPreview.fields = next;
+        // A result is only evidence for the values actually sent.
+        if (optiPreview.lines.length) {
+          optiPreview.lines = [];
+          paintPreview();
+        }
+      };
+      appid.oninput = executable.oninput = loader.onchange = rememberFields;
+      preview.onclick = async () => {
+        if (optiPreview.busy) return;
+        const values = optiPreview.fields = readFields();
+        optiPreview.busy = true;
+        optiPreview.lines = [];
+        paintPreview();
+        try {
+          const out = await rpc(w, 'SlsLunaOptiPreview', { raw: JSON.stringify({
+            appid: values.appid.trim(), exe: values.exe.trim(), loader: values.loader,
+          }) });
+          const plan = out && out.plan;
+          if (!plan || !Array.isArray(plan.files)) throw Error('No preview returned.');
+          optiPreview.lines = [plan.target, ...plan.files.map(file => file.name + (file.existing.length
+            ? ' — already present: ' + file.existing.join(', ') : ' — not present'))];
+        } catch (error) {
+          optiPreview.lines = ['Preview unavailable: ' + errorText(error)];
+        } finally {
+          optiPreview.busy = false;
+          if (current() && !tornDown && document.getElementById(OVERLAY_ID)) {
+            // The original controls may be detached. Patch the latest pane in
+            // place, including its live region, or render from state on next open.
+            const cached = shellBodyCache.get('graphics');
+            const render = cached && cached.node.parentNode
+              && optiPreviewViews.get(cached.node.children[0]);
+            if (render) render();
+          }
+        }
+      };
+      optiPreviewViews.set(body, paintPreview);
+      paintPreview();
+      body.append(appid, executable, loader, preview, result);
 
       section('OptiScaler Client (Luna port, read-only)');
       const client = report.optiscaler_client;
@@ -4726,8 +4814,7 @@
           if (game.exists === false) bits.push('path missing');
           line(game.name + ' \u00b7 ' + (bits.join(', ') || 'nothing detected'));
         });
-        line('This is the read side of the Luna port: it only reports what the client already did, without '
-          + 'touching its files. Deployment and per-game configuration come later, behind their own gate.');
+        line('OptiScaler Client records are shown for reference. Luna does not modify the client’s data.');
       }
 
       section('Steam');
@@ -7483,6 +7570,7 @@
         } catch (error) {
           rpcErrors.info = errorText(error);
           lunaInfo = lunaInfo || {};
+          return; // A cached or failed read cannot authorize a migration write.
         }
         await migratePrefs();
       },
@@ -7862,7 +7950,7 @@
       }
       shelfObserverRoot = null;
       shelfQueue = [];
-      shelfPendingRoots = [];
+      shelfPendingRoots.clear();
       shelfSeen = new WeakSet();
       shelfScheduled = false;
       shelfPassRunning = false;

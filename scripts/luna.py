@@ -1918,6 +1918,129 @@ def _safe_extract(bundle, extract_dir):
             tar.extractall(extract_dir)
 
 
+def _bundle_version_key(value):
+    """Strict SemVer precedence for a safety decision, not a best-effort label."""
+    if not isinstance(value, str) or len(value) > 128:
+        return None
+    match = re.fullmatch(
+        r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+        r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?'
+        r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?', value)
+    if not match:
+        return None
+    pre = match[4].split('.') if match[4] else ()
+    if any(part.isdigit() and len(part) > 1 and part.startswith('0') for part in pre):
+        return None
+    parts = tuple((0, int(part)) if part.isdigit() else (1, part) for part in pre)
+    return (int(match[1]), int(match[2]), int(match[3]), not pre, parts)
+
+
+def _bundle_regular_file(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError('%s is not a regular file' % path.name)
+    return path
+
+
+def _bundle_json_object(path):
+    data = json.loads(_bundle_regular_file(path).read_text())
+    if not isinstance(data, dict):
+        raise ValueError('%s is not a JSON object' % path.name)
+    return data
+
+
+def _installed_runtime_luna_version(tools):
+    """Return the version evidence for a complete, hash-bound installed updater."""
+    interrupted = ('runtime.new', 'runtime.old', 'install-in-progress.json')
+    if any(os.path.lexists(tools / name) for name in interrupted):
+        raise ValueError('an installed Luna runtime update appears interrupted')
+    runtime = tools / 'runtime'
+    script = tools / 'luna.py'
+    if not (os.path.lexists(runtime) or os.path.lexists(script)):
+        return None
+    plugin_rel = 'addons/luna/plugin/plugin.json'
+    vendor_rel = 'vendor/MANIFEST.json'
+    try:
+        if runtime.is_symlink():
+            raise ValueError('linked runtime')
+        manifest = _bundle_json_object(runtime / RUNTIME_MANIFEST)
+        if sha256(_bundle_regular_file(script)) != manifest['lunaSha256']:
+            raise ValueError('installed updater does not match its runtime')
+        for rel in (plugin_rel, vendor_rel):
+            if sha256(_bundle_regular_file(runtime / rel)) != manifest['files'][rel]:
+                raise ValueError('installed runtime version files do not match their hashes')
+        plugin_version = _bundle_json_object(runtime / plugin_rel).get('version')
+        entry = _bundle_json_object(runtime / vendor_rel)['addons']['luna']
+        plugin_hash = manifest['files'][plugin_rel]
+        if (plugin_version != entry['plugin_version'] or _bundle_version_key(plugin_version) is None
+                or plugin_hash != entry['files']['plugin.json']['sha256']):
+            raise ValueError('installed runtime versions do not agree')
+        return plugin_version, plugin_hash
+    except (OSError, KeyError, TypeError, ValueError):
+        raise ValueError('cannot verify the installed Luna runtime version') from None
+
+
+def _installed_bundle_floor():
+    """Find the newest verified version, including a partial install's runtime."""
+    addons = addons_dir()
+    core = addons / 'luna/plugin.json'
+    evidence = []
+    if os.path.lexists(core):
+        version = _bundle_json_object(core).get('version')
+        if _bundle_version_key(version) is None:
+            raise ValueError('cannot safely compare an invalid installed Luna version')
+        evidence.append((version, sha256(core)))
+
+    tools = luna_tools_dir()
+    runtimes = [tools]
+    if tools != luna_state_dir():
+        runtimes.append(luna_state_dir() / 'rescue')
+    for installed in runtimes:
+        verified = _installed_runtime_luna_version(installed)
+        if verified:
+            evidence.append(verified)
+
+    # Every partial install refreshes this receipt and the shared runtime,
+    # even when the visible Luna add-on was not selected. Do not trust a
+    # higher receipt label on its own: bind it to a verified payload version.
+    receipt = addons / 'luna-manifest.json'
+    if os.path.lexists(receipt):
+        snapshot = _bundle_json_object(receipt)
+        claimed = (snapshot['versions']['luna'], snapshot['files']['luna']['plugin.json'])
+        if claimed not in evidence:
+            raise ValueError('cannot verify the installed Luna version receipt')
+
+    if evidence:
+        return max((version for version, _ in evidence), key=_bundle_version_key)
+    if any(os.path.lexists(addons / name) for name in (*ADDONS, 'bridge.lua')):
+        raise ValueError('cannot find a verified Luna version in an existing install')
+    launcher = home() / '.local/bin/luna'
+    if not launcher.is_symlink() and launcher.is_file() and ours_cli_launcher(launcher):
+        raise ValueError('cannot find a verified Luna version in an existing install')
+    return None  # truly fresh: no add-ons, version receipt or managed runtime/CLI
+
+
+def _bundle_version_problem(root, version):
+    """Compare the verified payload with all installed bundle version evidence."""
+    candidate = _bundle_version_key(version)
+    try:
+        plugin = _bundle_json_object(root / 'addons/luna/plugin/plugin.json')
+    except (OSError, ValueError):
+        return 'cannot determine the bundled Luna version'
+    if candidate is None or plugin.get('version') != version:
+        return 'the bundled Luna version is invalid or disagrees with its manifest'
+
+    try:
+        floor = _installed_bundle_floor()
+    except ValueError as error:
+        return str(error)
+    except (OSError, KeyError, TypeError):
+        return 'cannot safely check the installed Luna version'
+    if floor is not None and candidate < _bundle_version_key(floor):
+        return ('bundle Luna %s is older than installed Luna %s; refusing to downgrade'
+                % (version, floor))
+    return ''
+
+
 def install_bundle(bundle, only=None, dry_run=False):
     """Verify a bundle and run the installer inside it."""
     bundle = Path(bundle)
@@ -1981,6 +2104,10 @@ def install_bundle(bundle, only=None, dry_run=False):
             for problem in problems:
                 print('  - %s' % problem, file=sys.stderr)
             return 1
+        version_problem = _bundle_version_problem(root, version)
+        if version_problem:
+            print('REFUSING: %s' % version_problem, file=sys.stderr)
+            return EXIT_REFUSED
         print('bundle : %s (Luna %s, manifest verified)' % (bundle.name, version))
         # Add-on updates must not undo a deliberate client update from Health.
         command = [sys.executable, str(script), 'install', '--force']
@@ -3473,6 +3600,91 @@ def steam_home():
     native = home() / '.local/share/Steam'
     alternate = home() / '.steam/steam'
     return alternate.resolve() if not native.exists() and alternate.is_dir() else native
+
+
+OPTISCALER_LOADERS = ('dxgi.dll', 'winmm.dll', 'version.dll')
+
+
+def _optiscaler_game_root(appid):
+    """Prove the Steam app and game directory independently of OptiClient."""
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', appid):
+        raise ValueError('Enter a Steam app ID.')
+    steamapps = steam_home().resolve() / 'steamapps'
+    folders = steamapps / 'libraryfolders.vdf'
+    libraries = {steamapps}
+    if folders.exists():
+        with folders.open(encoding='utf-8') as handle:
+            library_vdf = handle.read(2 * 1024 * 1024 + 1)
+        if len(library_vdf) > 2 * 1024 * 1024:
+            raise ValueError('Steam library list is too large to verify.')
+        entries = parse_vdf(library_vdf).get('libraryfolders', {})
+        if not isinstance(entries, dict):
+            raise ValueError('Could not verify the Steam library list.')
+        for index, value in entries.items():
+            if not index.isdecimal():
+                continue
+            path = value.get('path') if isinstance(value, dict) else value
+            if path and Path(path).is_absolute():
+                # Canonicalize the library root to handle Steam library aliases.
+                libraries.add(Path(path).resolve() / 'steamapps')
+    matches = [directory / ('appmanifest_%s.acf' % appid) for directory in libraries]
+    matches = [manifest for manifest in matches if manifest.exists() or manifest.is_symlink()]
+    if not matches:
+        raise ValueError('No manifest found for this app in the Steam libraries.')
+    if len(matches) != 1:
+        raise ValueError('This app has manifests in multiple Steam libraries; no target chosen.')
+    manifest = matches[0]
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError('The Steam app manifest must be a regular file.')
+    with manifest.open(encoding='utf-8') as handle:
+        raw = handle.read(256 * 1024 + 1)
+    if len(raw) > 256 * 1024:
+        raise ValueError('Steam app manifest is too large to verify.')
+    game = parse_vdf(raw).get('AppState', {})
+    name = game.get('installdir') if isinstance(game, dict) else None
+    if (not isinstance(name, str) or name in ('', '.', '..')
+            or any(c in name for c in ('/', '\\', '\0')) or game.get('appid') != appid):
+        raise ValueError('The Steam app manifest does not identify a valid game directory.')
+    common = manifest.parent / 'common'
+    root = common / name
+    if root.resolve(strict=True) != root or not root.is_dir():
+        raise ValueError('The game directory must not traverse a symlink.')
+    return root
+
+
+def optiscaler_preview(appid, executable, loader):
+    """Inventory a core install beside a user-selected Windows executable."""
+    if loader not in OPTISCALER_LOADERS:
+        raise ValueError('Choose a supported OptiScaler loader name.')
+    relative = PurePosixPath(executable)
+    if (relative.is_absolute() or '..' in relative.parts or len(executable) > 512
+            or relative.suffix.lower() != '.exe'
+            or any(c in executable for c in ('\\', '\0', '\r', '\n'))):
+        raise ValueError('Enter a Windows executable relative to the Steam game folder.')
+    root = _optiscaler_game_root(appid)
+    target_exe = root / relative
+    if target_exe.resolve() != target_exe or not target_exe.is_file():
+        raise ValueError('The executable must be a regular, non-symlink file in the game folder.')
+    target = target_exe.parent
+    files = [{'name': name, 'existing': []} for name in (loader, 'OptiScaler.ini')]
+    by_name = {item['name'].lower(): item for item in files}
+    for entry in target.iterdir():
+        item = by_name.get(entry.name.lower())
+        if item is not None:
+            item['existing'].append(entry.name)
+    for item in files:
+        item['existing'].sort()
+    return {'appid': appid, 'executable': str(target_exe), 'target': str(target), 'files': files}
+
+
+def cmd_optiscaler(options):
+    try:
+        plan = optiscaler_preview(options.appid, options.exe, options.loader)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_REFUSED
+    print(json.dumps(plan))
+    return EXIT_OK
 
 
 def steam_tools_files():
@@ -8989,6 +9201,7 @@ def build_parser():
                           ('reconcile', cmd_reconcile),
                           ('backup', cmd_backup_locked), ('restore', cmd_restore_locked),
                           ('steam', cmd_steam_guard),
+                          ('optiscaler', cmd_optiscaler),
                           ('refresh', cmd_refresh_locked),
                           ('bootstrap', cmd_bootstrap),
                           ('update-all', cmd_update_all),
@@ -9018,6 +9231,11 @@ def build_parser():
             child.add_argument('--out', metavar='FILE',
                                help='where --report writes (default '
                                     '~/luna-report-<timestamp>.txt)')
+        if name == 'optiscaler':
+            child.add_argument('action', choices=('preview',), help='preview without changing files')
+            child.add_argument('appid', help='Steam app ID')
+            child.add_argument('--exe', required=True, help='Windows executable relative to the game directory')
+            child.add_argument('--loader', required=True, choices=OPTISCALER_LOADERS)
         if name == 'install':
             child.add_argument('--lumen', action='store_true',
                                help='opt in to the Lumen stack: pin Steam, install Lumen/LuaTools/'
