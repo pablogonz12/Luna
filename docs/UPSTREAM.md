@@ -51,6 +51,11 @@ so the add-ons themselves would not change:
 * a missing, empty or malformed directory is skipped, never fatal - already the
   bridge's behaviour and covered by `tests/bridge-smoke.lua`.
 
+For the proposed host hook, publish a trusted add-on's registrations and
+assets together only after it initializes successfully. If initialization
+fails, publish neither and do not count that add-on as loaded. Lumen and
+other add-ons continue unchanged.
+
 ## Why Lumen would want it
 
 * The four anchors are re-derived on every Lumen release; an upstream hook ends
