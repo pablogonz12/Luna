@@ -2114,6 +2114,71 @@ test('Graphics can preview OptiScaler target files without an install request',a
     [{appid:'42',exe:'bin/Game.exe',loader:'dxgi.dll'}]);
 });
 
+test('OptiScaler preview survives a Graphics refresh without sending a second request',async t=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  let resolveGraphics,resolvePreview;
+  const graphicsReply=new Promise(resolve=>{resolveGraphics=resolve;});
+  const previewReply=new Promise(resolve=>{resolvePreview=resolve;});
+  const graphics=JSON.stringify({success:true,system:{distro:'Updated graphics report'}});
+  const response=JSON.stringify({success:true,
+    plan:{target:'/games/Test Game/bin',files:[{name:'dxgi.dll',existing:['DXGI.dll']},
+      {name:'OptiScaler.ini',existing:[]}]}});
+  const {w,calls,storage}=fakeWindow(document,{
+    gate:fn=>fn==='SlsGraphicsGet'?graphicsReply:fn==='SlsLunaOptiPreview'?previewReply:null,
+  });
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  storage.set('slsLunaBeta','1');
+  mount(w);
+  t.after(()=>{
+    resolveGraphics(graphics);
+    resolvePreview(response);
+    w.__SlsLunaTeardown();
+  });
+  document.getElementById('sls-luna-btn').click();
+  await tick();
+  lunaCategoryTab(document,'Graphics').onclick();
+  await tick();
+  const overlay=()=>document.getElementById('sls-luna-overlay');
+  const getFields=()=>({
+    appid:findNode(overlay(),node=>node.placeholder==='Steam app ID'),
+    exe:findNode(overlay(),node=>node.placeholder==='Game executable (e.g. bin/Game.exe)'),
+    loader:findNode(overlay(),node=>node.tagName==='SELECT'&&textOf(node).includes('dxgi.dll')),
+    submit:button(document,'Preview OptiScaler install'),
+  });
+  const first=getFields();
+  first.appid.value='42';
+  first.exe.value='bin/Game.exe';
+  first.loader.value='dxgi.dll';
+  const submitted=first.submit.onclick();
+  await tick();
+  assert.equal(first.submit.disabled,true);
+  assert.equal(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').length,1);
+
+  resolveGraphics(graphics);
+  await tick();
+  assert.match(textOf(overlay()),/Updated graphics report/);
+  const next=getFields();
+  assert.notEqual(next.submit,first.submit,'the Graphics refresh replaced the form');
+  assert.deepEqual([next.appid.value,next.exe.value,next.loader.value],['42','bin/Game.exe','dxgi.dll']);
+  assert.ok(Object.values(next).every(control=>control.disabled),'the replacement form stays busy');
+  assert.match(textOf(overlay()),/Checking game files/);
+  const repeated=next.submit.onclick();
+  await tick();
+  assert.equal(calls.filter(entry=>entry.fn==='SlsLunaOptiPreview').length,1);
+
+  resolvePreview(response);
+  await Promise.all([submitted,repeated]);
+  const settled=getFields();
+  assert.equal(settled.submit,next.submit,'the result updates the replacement form in place');
+  assert.equal(settled.submit.disabled,false);
+  assert.match(textOf(overlay()),/dxgi\.dll — already present: DXGI\.dll/);
+  settled.exe.value='bin/Other.exe';
+  settled.exe.oninput();
+  assert.doesNotMatch(textOf(overlay()),/already present: DXGI\.dll/,
+    'editing the target invalidates the displayed result');
+});
+
 test('Graphics reads bypass the backend cache and the page says when it was checked',async()=>{
   const document=fakeDom();
   const checkedAt=Math.floor(Date.now()/1000)-12;
