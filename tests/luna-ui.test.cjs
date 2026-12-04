@@ -1261,6 +1261,33 @@ test('Run now is gated by the enabled operations and sends the composed run',asy
   assert.equal(called.payload.action,'run','the drawer must start the composed run');
 });
 
+test('dedupe-only confirmation separates the whole-library pass from the per-game queue',async()=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  const fixture=compressorFixture();
+  // One saved entry is not one affected game: the fixture library has no such title.
+  Object.assign(fixture.settings,{compress:false,dedupe:true,excluded:['Fixture game'],maxSizeGb:25});
+  assert.equal(fixture.plan.excluded,0);
+  assert.ok(!fixture.status.games.some(game=>game.name==='Fixture game'));
+  const {w,calls}=fakeWindow(document,{compressor:fixture});
+  mount(w);
+  const overlay=await openCompressor(document,'Status');
+  assert.match(textOf(overlay),/Per-game queue filters: 1 saved exclusion entry/);
+  assert.match(textOf(overlay),/Whole-library deduplication does not use saved per-game exclusions or the size ceiling/);
+  assert.match(textOf(overlay),/These counts do not estimate that pass/);
+
+  const confirm=findNode(overlay,node=>node.tagName==='BUTTON' && node.textContent==='Run now');
+  assert.ok(confirm,'the paint-only confirmation entry must still be present');
+  confirm.onclick();
+  const drawer=findNode(document.getElementById('sls-luna-overlay'),node=>node.className==='sls-luna-confirm');
+  assert.ok(drawer,'the confirmation drawer must appear');
+  const copy=textOf(drawer);
+  assert.match(copy,/whole-library deduplication/);
+  assert.match(copy,/It does not use saved per-game exclusions or the size ceiling/);
+  assert.doesNotMatch(copy,/Filters:|only games under|smallest first/);
+  assert.ok(!calls.some(call=>call.fn==='SlsCompressorRun'),'opening the drawer must not issue Run');
+});
+
 test('an open run confirmation cannot start while a snapshot refresh is pending',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);
