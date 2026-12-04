@@ -497,12 +497,12 @@ assert(call(reg, 'SlsCompressorPutSettings', json.encode({
   compress = true, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
   runOrder = 'largest',
 })).success, 'run order settings refused')
-assert(call(reg, 'SlsCompressorGet').settings.runOrder == 'largest', 'the run order was not kept')
+local ordered = call(reg, 'SlsCompressorGet')
+assert(ordered.settings.runOrder == 'largest', 'the run order was not kept')
+assert(ordered.plan.compress == 1, 'fixture needs a game eligible before the disk-only exclusion')
 
--- Dedupe-only mode keeps the tool's library pass, not the queue.
-assert(call(reg, 'SlsCompressorPutSettings', json.encode({
-  compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
-})).success, 'dedupe-only settings refused')
+-- The cached compression policy still has no exclusions. Change only the
+-- disposable settings file, without another settings or status RPC.
 do
   local path = data_dir .. '/settings.json'
   local original = assert(read(path))
@@ -511,36 +511,57 @@ do
     assert(f:write(raw))
     assert(f:close())
   end
-  -- Keep the registered settings cached as dedupe-only without exclusions.
-  -- These cases emulate a changed or unreadable file just before Run, without
-  -- invoking the compressor engine even if a future regression reaches spawn.
-  local function expect_refused(reason)
-    local execute = os.execute
+  -- Intercept launches so even a failed safety assertion starts no job.
+  local function without_launch(action)
+    local execute, attempted = os.execute, nil
     os.execute = function(command)
-      assert(not tostring(command):find('--dedupe', 1, true), 'unsafe dedupe launch')
+      if tostring(command):match('^setsid ') then
+        attempted = tostring(command)
+        error('fixture blocked job launch')
+      end
       return execute(command)
     end
-    local ok, refused = pcall(call, reg, 'SlsCompressorRun', json.encode({action = 'run'}))
+    local ok, result = pcall(call, reg, 'SlsCompressorRun', json.encode({action = action}))
     os.execute = execute
-    assert(ok, refused)
-    assert(not refused.success and tostring(refused.error):find(reason, 1, true),
-      'dedupe-only should refuse an unverified or non-empty exclusion policy')
+    return ok, result, attempted
   end
-  replace('{"compress":false,"dedupe":true,"excluded":["A"]}')
+  local function expect_refused(reason)
+    local ok, refused, attempted = without_launch('run')
+    assert(ok, refused)
+    assert(not attempted and not refused.success and tostring(refused.error):find(reason, 1, true),
+      'a mutating run should refuse: ' .. reason)
+  end
+
+  replace('{"compress":true,"dedupe":true,"maxSizeGb":0,"excluded":["A"]}')
+  expect_refused('Nothing to do')
+  replace('{"compress":false,"dedupe":true,"maxSizeGb":0,"excluded":["A"]}')
   expect_refused('exclusions are set')
+  replace('{"compress":false,"dedupe":false,"maxSizeGb":0,"excluded":[]}')
+  expect_refused('Nothing is enabled')
   for _, raw in ipairs({
     '{',
-    '{"compress":false,"dedupe":true}',
-    '{"compress":false,"dedupe":true,"excluded":null}',
+    '{"compress":true,"dedupe":true,"maxSizeGb":0}',
+    '{"compress":true,"dedupe":true,"maxSizeGb":0,"excluded":null}',
+    '{"compress":true,"dedupe":true,"maxSizeGb":0,"excluded":["A","bad/name"]}',
     '{"compress":true,"dedupe":true,"excluded":[]}',
+    '{"compress":true,"dedupe":true,"maxSizeGb":-1,"excluded":[]}',
+    '{"compress":true,"dedupe":true,"maxSizeGb":0.0001,"excluded":[]}',
   }) do
     replace(raw)
     expect_refused('Could not verify')
   end
   assert(os.remove(path))
   expect_refused('Could not verify')
+  local ok, _, preview = without_launch('preview')
+  assert(not ok and preview and preview:find('--dry-run --pending', 1, true),
+    'read-only preview should not need saved run settings')
   replace(original)
 end
+
+-- Valid, unexcluded dedupe-only mode still uses the fixture's library pass.
+assert(call(reg, 'SlsCompressorPutSettings', json.encode({
+  compress = false, dedupe = true, assets = false, maxSizeGb = 0, excluded = {},
+})).success, 'dedupe-only settings refused')
 assert(call(reg, 'SlsCompressorRun', json.encode({action = 'run'})).success, 'dedupe-only run refused')
 local dedupe_only = wait_for(reg, function(state) return state.job and not state.job.running end)
 assert(dedupe_only.job.log:find('ARGS: --dedupe', 1, true), 'dedupe-only must run --dedupe')

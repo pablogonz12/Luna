@@ -335,12 +335,31 @@ local function default_settings()
   }
 end
 
-local function read_settings()
+local function read_settings(for_run)
   local data = default_settings()
   local raw = read_text(SETTINGS)
-  if not raw then return data end
-  local ok, value = pcall(json.decode, raw)
-  if not ok or type(value) ~= 'table' then return data end
+  local ok, value
+  if raw then ok, value = pcall(json.decode, raw) end
+  if not ok or type(value) ~= 'table' or value == json.null then
+    if for_run then return nil end
+    return data
+  end
+  local size = tonumber(value.maxSizeGb)
+  local normalized_size = size and size >= 0 and size <= 100000 and math.floor(size * 1000 + 0.5) / 1000
+  if for_run then
+    -- Do not let presentation defaults or rounding widen a mutating run.
+    if type(value.compress) ~= 'boolean' or type(value.dedupe) ~= 'boolean'
+      or not normalized_size or normalized_size ~= size
+      or type(value.excluded) ~= 'table' or value.excluded == json.null then return nil end
+    local count, last = 0, 0
+    for key, entry in pairs(value.excluded) do
+      if type(key) ~= 'number' or key < 1 or key > 4096 or key ~= math.floor(key)
+        or not valid_game_name(entry) then return nil end
+      count, last = count + 1, math.max(last, key)
+    end
+    -- A sparse list can lose names when the existing normalizer uses ipairs.
+    if count ~= last then return nil end
+  end
   if type(value.compress) == 'boolean' then data.compress = value.compress end
   if type(value.dedupe) == 'boolean' then data.dedupe = value.dedupe end
   if type(value.eco) == 'boolean' then data.eco = value.eco end
@@ -348,10 +367,7 @@ local function read_settings()
   if PROFILES[value.assetProfile] then data.assetProfile = value.assetProfile end
   if RUN_ORDERS[value.runOrder] then data.runOrder = value.runOrder end
   data.keepLanguages = normalize_languages(value.keepLanguages)
-  local size = tonumber(value.maxSizeGb)
-  if size and size >= 0 and size <= 100000 then
-    data.maxSizeGb = math.floor(size * 1000 + 0.5) / 1000
-  end
+  if normalized_size then data.maxSizeGb = normalized_size end
   for _, name in ipairs(type(value.excluded) == 'table' and value.excluded or {}) do
     if valid_game_name(name) and #data.excluded < 4096 then
       data.excluded[#data.excluded + 1] = name
@@ -2077,6 +2093,8 @@ function M.register(registry)
     if not tool then
       return response({success = false, error = 'btrfs-game-compressor was not found'})
     end
+    -- Preview, scan, and the other reporting actions do not change game
+    -- files. They still work when the saved policy cannot admit a real run.
     if action ~= 'run' then
       local pid = spawn(tool, action, ACTIONS[action].args)
       if not pid then
@@ -2088,22 +2106,18 @@ function M.register(registry)
           args = ACTIONS[action].args},
       })
     end
-    -- A run is game by game: the backend writes the queue and a detached driver
-    -- runs one `--compact` per game, so the panel gets a state and a bar per
-    -- game and the pass survives the UI closing.
-    if not settings.compress then
-      if not settings.dedupe then
+    -- Admit a mutating pass using a fresh policy read under the job lock.
+    -- Settings writers outside Luna do not participate in this lock.
+    local current = read_settings(true)
+    if not current then
+      return response({success = false, error = 'Could not verify saved Compressor settings. Review and save settings before running.'})
+    end
+    if not current.compress then
+      if not current.dedupe then
         return response({success = false, error = 'Nothing is enabled: turn on compression or deduplication first'})
       end
-      -- The whole-library tool cannot honor exclusions. Re-read the saved
-      -- policy under the job lock; cached or defaulted settings aren't proof
-      -- that no games were excluded. Other processes may edit it after launch.
-      local read_ok, saved = pcall(json.decode, read_text(SETTINGS) or '')
-      if not read_ok or type(saved) ~= 'table' or saved.compress ~= false or saved.dedupe ~= true
-        or type(saved.excluded) ~= 'table' or saved.excluded == json.null then
-        return response({success = false, error = 'Could not verify dedupe-only settings. Review and save Compressor settings.'})
-      end
-      if next(saved.excluded) ~= nil then
+      -- The whole-library dedupe command cannot honor exclusions.
+      if #current.excluded > 0 then
         return response({success = false, error = 'Dedupe-only is unavailable while exclusions are set.'})
       end
       local pid = spawn(tool, 'run', '--dedupe')
@@ -2119,7 +2133,8 @@ function M.register(registry)
     if not status then
       return response({success = false, error = 'Scan the library first so the queue can be built'})
     end
-    local queue = build_queue(status, settings)
+    -- The detached driver runs one `--compact` per game admitted by this policy.
+    local queue = build_queue(status, current)
     if #queue == 0 then
       return response({success = false, error = 'Nothing to do with the current settings'})
     end
