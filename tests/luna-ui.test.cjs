@@ -1975,6 +1975,91 @@ test('Settings arms and starts the Steam update lock/unlock jobs',async()=>{
   assert.match(textOf(document.getElementById('sls-luna-overlay')),/background/);
 });
 
+test('the Settings Steam update review cancels with keyboard focus and never starts a job',async t=>{
+  const document=embedDom();
+  let active=null;
+  const create=document.createElement;
+  document.createElement=tag=>{
+    const node=create(tag);
+    node.focus=()=>{if(!node.disabled && findNode(document.body,x=>x===node))active=node;};
+    node.contains=other=>Boolean(findNode(node,x=>x===other));
+    return node;
+  };
+  Object.defineProperty(document,'activeElement',{get:()=>
+    active && findNode(document.body,x=>x===active) ? active : document.body});
+  const external=document.createElement('button');
+  document.body.appendChild(external);
+  const {w,calls}=embedLuna(document);
+  t.after(()=>w.__SlsLunaTeardown());
+  const tick=()=>new Promise(resolve=>setImmediate(resolve));
+  const launcher=()=>document.getElementById('sls-luna-btn');
+  const overlay=()=>document.getElementById('sls-luna-overlay');
+  const opener=()=>button(document,'Block updates (roll back)');
+  const cancel=()=>button(document,'Cancel');
+  await tick();
+  lunaCategoryTab(document).onclick();
+  assert.equal(w.__SlsLunaSelftest.state().embedding,true,'start with the fake Lumen pane actually embedded');
+  let lumenDocumentEsc=0;
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape')lumenDocumentEsc++;
+  },true);
+  lunaCategoryTab(document,'Settings').onclick();
+  await tick();
+
+  function arm(){
+    const original=opener();
+    original.focus();
+    original.onclick(); // Native keyboard activation reaches the same callback.
+    assert.equal(cancel().tagName,'BUTTON');
+    assert.equal(cancel().type,'button');
+    assert.equal(cancel().disabled||false,false);
+    assert.equal(document.activeElement,cancel(),'the safe Cancel action takes focus');
+    assert.notEqual(opener(),original,'the original opener was repainted');
+  }
+  arm();
+  await button(document,'Refresh').onclick();
+  assert.equal(document.activeElement,cancel(),'a status repaint keeps focus on the review');
+  cancel().onclick();
+  assert.equal(cancel(),null);
+  assert.equal(document.activeElement,opener(),'Cancel restores the replacement opener');
+
+  arm();
+  const escape={key:'Escape',prevented:false,stopped:false,
+    preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}};
+  document.fire('document:keydown',escape);
+  assert.ok(escape.prevented && escape.stopped && overlay(),'Escape dismisses only the review');
+  assert.equal(cancel(),null);
+  assert.equal(document.activeElement,opener(),'Escape restores the replacement opener');
+
+  arm();
+  // Keep the fake Lumen listener registered across the Settings handoff and
+  // dispatch window capture before the document, as the browser does.
+  const callsBefore=lumenDocumentEsc;
+  const captured={...escape,prevented:false,stopped:false};
+  w.__emitTo('keydown',captured);
+  if(!captured.stopped)document.fire('document:keydown',captured);
+  assert.ok(captured.prevented && captured.stopped && overlay(),'window capture dismisses only the Settings review');
+  assert.equal(lumenDocumentEsc,callsBefore,'Lumen never receives an armed review Escape');
+  assert.equal(cancel(),null);
+  assert.equal(document.activeElement,opener(),'capture returns focus to the replacement opener');
+
+  external.focus();
+  opener().onclick();
+  assert.equal(document.activeElement,external,'do not take focus from an unrelated control');
+  cancel().onclick();
+  assert.equal(document.activeElement,external,'pointer cancellation does not steal focus');
+
+  arm();
+  findNode(overlay(),node=>node.className==='sls-luna-x').onclick();
+  launcher().click();
+  await tick();
+  assert.equal(cancel(),null,'closing Settings does not leave a review armed');
+  document.fire('document:keydown',{key:'Escape'});
+  assert.equal(overlay(),null,'Escape still closes the unarmed Luna menu');
+  assert.ok(!calls.some(c=>c.fn==='SlsLunaSteam'&&['lock','unlock'].includes(c.payload.action)),
+    'the cancellation-only path must never send a Steam lock/unlock RPC');
+});
+
 test('the Health page renders Spanish when the language preference says so',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);

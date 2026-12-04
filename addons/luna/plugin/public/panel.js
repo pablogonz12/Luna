@@ -21,6 +21,9 @@
   const BTN_ID = 'sls-luna-btn';
   const OVERLAY_ID = 'sls-luna-overlay';
   const BETA_SWITCH_ID = 'sls-luna-beta-switch';
+  const STEAM_LOCK_OPENER = { lock: 'sls-luna-lock-steam', unlock: 'sls-luna-unlock-steam' };
+  const STEAM_LOCK_REVIEW = 'sls-luna-steam-lock-review';
+  const STEAM_LOCK_CANCEL = 'sls-luna-steam-lock-cancel';
   // Backends differ on whether a list field arrives as an array, a single item
   // or a string; page builders must never throw on the shape.
   const asList = value => (Array.isArray(value) ? value : (value === null || value === undefined ? [] : [value]));
@@ -6252,6 +6255,33 @@
       return body;
     }
 
+    function focusSteamLockControl(id) {
+      const control = document.getElementById(id);
+      if (control && !control.disabled && typeof control.focus === 'function') control.focus();
+    }
+
+    function steamLockReviewHasFocus() {
+      const review = document.getElementById(STEAM_LOCK_REVIEW);
+      return review && typeof review.contains === 'function' && review.contains(document.activeElement);
+    }
+
+    function armSteamLock(action, opener) {
+      const ownsFocus = document.activeElement === opener;
+      steamLockArmed = action;
+      steamJobNotice = null;
+      repaintIfOpen();
+      if (ownsFocus) focusSteamLockControl(STEAM_LOCK_CANCEL);
+    }
+
+    function dismissSteamLock() {
+      const opener = STEAM_LOCK_OPENER[steamLockArmed];
+      const returnFocus = steamLockReviewHasFocus()
+        || (document.activeElement && document.activeElement.id === opener);
+      steamLockArmed = null;
+      repaintIfOpen();
+      if (returnFocus && opener) focusSteamLockControl(opener);
+    }
+
     function settingsBody() {
       const body = document.createElement('div');
       const settingsT = HEALTH_TEXT[((lunaInfo && lunaInfo.prefs) || {}).lang] || HEALTH_TEXT.en;
@@ -6411,6 +6441,7 @@
       }
       if (steamLockArmed) {
         const box = document.createElement('div');
+        box.id = STEAM_LOCK_REVIEW;
         box.className = 'sls-luna-confirm';
         const detail = document.createElement('div');
         detail.className = 'sub';
@@ -6422,9 +6453,11 @@
         yes.textContent = steamLockArmed === 'lock' ? settingsT.confirmBlock : settingsT.confirmUnblock;
         yes.onclick = () => runSteamLockJob(steamLockArmed);
         const no = document.createElement('button');
+        no.id = STEAM_LOCK_CANCEL;
+        no.type = 'button';
         no.className = 'sls-luna-btn secondary';
         no.textContent = settingsT.cancel;
-        no.onclick = () => { steamLockArmed = null; repaintIfOpen(); };
+        no.onclick = dismissSteamLock;
         confirmRow.append(yes, no);
         box.append(detail, confirmRow);
         body.appendChild(box);
@@ -6432,15 +6465,17 @@
       const updRow = document.createElement('div');
       updRow.className = 'sls-luna-row';
       const blockButton = document.createElement('button');
+      blockButton.id = STEAM_LOCK_OPENER.lock;
       blockButton.className = 'sls-luna-btn';
       blockButton.textContent = settingsT.blockUpdates;
       blockButton.disabled = Boolean(sc.job) || Boolean(sc.hardLock);
-      blockButton.onclick = () => { steamLockArmed = 'lock'; steamJobNotice = null; repaintIfOpen(); };
+      blockButton.onclick = () => armSteamLock('lock', blockButton);
       const unblockButton = document.createElement('button');
+      unblockButton.id = STEAM_LOCK_OPENER.unlock;
       unblockButton.className = 'sls-luna-btn secondary';
       unblockButton.textContent = settingsT.unblockUpdates;
       unblockButton.disabled = Boolean(sc.job) || !(sc.hardLock || sc.pinned || sc.updatesBlocked);
-      unblockButton.onclick = () => { steamLockArmed = 'unlock'; steamJobNotice = null; repaintIfOpen(); };
+      unblockButton.onclick = () => armSteamLock('unlock', unblockButton);
       updRow.append(blockButton, unblockButton);
       body.appendChild(updRow);
 
@@ -7520,6 +7555,8 @@
       if (tab !== 'steamgrid') stopSgdbAuto();
       const restoreSearch = document.activeElement === search && tab === 'playtime';
       const selection = [search.selectionStart, search.selectionEnd];
+      const restoreSteamLockCancel = tab === 'settings' && steamLockArmed
+        && document.activeElement && document.activeElement.id === STEAM_LOCK_CANCEL;
       buildShell();
       syncShell(true);
       // The rect is cached: this re-lays Lumen into it, it never measures.
@@ -7528,6 +7565,7 @@
         search.focus();
         if (typeof search.setSelectionRange === 'function') search.setSelectionRange(...selection);
       }
+      if (restoreSteamLockCancel) focusSteamLockControl(STEAM_LOCK_CANCEL);
     }
 
     /* ---- Page data ------------------------------------------------------
@@ -7929,6 +7967,7 @@
 
     function closeMenu() {
       stopJobPolling();
+      steamLockArmed = null;
       confirmAction = null;
       cancelArmed = false;
       cleanupArmed = false;
@@ -8038,21 +8077,25 @@
 
     life.listen(w, 'pagehide', () => { restoreMainView(w); });
 
-    life.listen(document, 'keydown', event => {
-      if (event.key === 'Escape' && current()) closeMenu();
-    });
+    function handleLunaEscape(event, windowCapture) {
+      if (event.key !== 'Escape' || !current()) return;
+      const reviewArmed = tab === 'settings' && steamLockArmed;
+      if (windowCapture && !lumenEmbedState && !reviewArmed) return;
+      if (windowCapture || reviewArmed) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+      }
+      if (reviewArmed) dismissSteamLock();
+      else closeMenu();
+    }
 
-    /* Lumen closes itself on a capture-phase document keydown. This one sits on
-       the window's capture phase, so it runs before Lumen's and can stop the
-       event there: while Lumen is embedded, one Esc closes Luna (and Lumen with
-       it), never Lumen alone. Lumen's own handler and Steam's focus trap stay
-       registered; nothing here tries to unbind them. */
-    life.listen(w, 'keydown', event => {
-      if (event.key !== 'Escape' || !lumenEmbedState || !current()) return;
-      if (typeof event.preventDefault === 'function') event.preventDefault();
-      if (typeof event.stopPropagation === 'function') event.stopPropagation();
-      closeMenu();
-    }, true);
+    life.listen(document, 'keydown', event => handleLunaEscape(event, false));
+
+    /* Run before Lumen's capture-phase document listener. One Esc still
+       closes both windows when embedded, unless the Settings review should
+       handle it first. An armed review also takes precedence immediately
+       after leaving the embedded page. Steam's handlers stay registered. */
+    life.listen(w, 'keydown', event => handleLunaEscape(event, true), true);
 
     // A resize is the only thing besides opening that re-measures Luna's
     // content rect. One rAF at most is queued; nothing is measured per paint.
