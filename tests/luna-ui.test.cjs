@@ -2581,6 +2581,66 @@ test('the compressor Stats tab charts the measured ledgers and can refresh them'
   assert.ok(call&&call.payload.action==='recheck','the measurement must run the recheck action');
 });
 
+for(const [state,reply] of [
+  ['rejected',()=>Promise.reject(Error('temporarily offline'))],
+  ['missing',()=>JSON.stringify({success:true,version:'old'})],
+  ['invalid',()=>JSON.stringify({success:true,prefs:[]})],
+]){
+  test('unreadable preference snapshot ('+state+') never overwrites saved settings',async t=>{
+    const document=fakeDom();
+    menubarFixture(document,true);
+    let broken=true;
+    const {w,calls,storage,prefs}=fakeWindow(document,{
+      prefs:{beta:false,hltb_order:'short',lumen_button:false},
+      gate:fn=>fn==='SlsLunaInfo'&&broken?reply():null,
+    });
+    storage.set('slsLunaBeta','1');
+    storage.set('slsLunaHltbOrder','long');
+    storage.set('slsLunaLumenButton','1');
+    mount(w);
+    t.after(()=>w.__SlsLunaTeardown());
+    document.getElementById('sls-luna-btn').click();
+    // All mocked RPCs settle in microtasks before the next event-loop turn.
+    await new Promise(resolve=>setImmediate(resolve));
+    const count=fn=>calls.filter(c=>c.fn===fn).length;
+    assert.equal(count('SlsLunaInfo'),1);
+    assert.equal(count('SlsLunaPrefsSet'),0,'do not write before reading the authoritative choices');
+    assert.deepEqual([prefs.beta,prefs.hltb_order,prefs.lumen_button],[false,'short',false]);
+    const mirrors=()=>['slsLunaBeta','slsLunaHltbOrder','slsLunaLumenButton'].map(k=>storage.get(k));
+    assert.deepEqual(mirrors(),['1','long','1'],'leave the local mirror alone while offline');
+    broken=false;
+    button(document,'Refresh').onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(count('SlsLunaInfo'),2);
+    assert.equal(count('SlsLunaPrefsSet'),0);
+    assert.deepEqual(mirrors(),['0','short','0'],'a successful read restores the backend choices');
+  });
+}
+
+test('a failed preference refresh never migrates from a cached snapshot',async t=>{
+  const document=fakeDom();
+  menubarFixture(document,true);
+  let broken=false;
+  const {w,calls,storage,prefs}=fakeWindow(document,{
+    gate:fn=>fn==='SlsLunaInfo'&&broken?Promise.reject(Error('temporarily offline')):null,
+  });
+  mount(w);
+  t.after(()=>w.__SlsLunaTeardown());
+  document.getElementById('sls-luna-btn').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(c=>c.fn==='SlsLunaInfo').length,1);
+  // A second client saves a value after this panel cached a successful read.
+  prefs.beta=false;
+  storage.set('slsLunaBeta','1');
+  broken=true;
+  button(document,'Refresh').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(c=>c.fn==='SlsLunaInfo').length,2);
+  assert.equal(calls.filter(c=>c.fn==='SlsLunaPrefsSet').length,0);
+  assert.equal(prefs.beta,false);
+  assert.equal(storage.get('slsLunaBeta'),'1','a stale read must not touch the local mirror either');
+});
+
 test('the backend owns beta and the HLTB order, with localStorage as the mirror',async()=>{
   const document=fakeDom();
   menubarFixture(document,true);

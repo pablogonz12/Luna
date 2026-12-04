@@ -2978,7 +2978,9 @@
        the backend value is mirrored down so the agent keeps reading
        localStorage. Idempotent: refresh() runs it on every open. */
     async function migratePrefs() {
-      const prefs = (lunaInfo && lunaInfo.prefs) || {};
+      const prefs = lunaInfo && lunaInfo.prefs;
+      // A missing or malformed snapshot is not a backend with unset choices.
+      if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) return;
       const patch = {};
       if (prefs.beta === undefined && localItem(BETA_KEY) === '1') patch.beta = true;
       if (prefs.hltb_order === undefined && localItem(HLTB_ORDER_KEY) === 'long') patch.hltb_order = 'long';
@@ -7434,6 +7436,7 @@
         } catch (error) {
           rpcErrors.info = errorText(error);
           lunaInfo = lunaInfo || {};
+          return; // A cached or failed read cannot authorize a migration write.
         }
         await migratePrefs();
       },
