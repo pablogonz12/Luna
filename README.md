@@ -96,6 +96,11 @@ Luna's own host from there is an explicit `luna host cutover`.
 
 Uninstall:
 
+**Standalone:** Uninstall removes each selected add-on folder, including
+custom files you added. Before uninstalling, move or back up any files you
+want to keep outside `~/.local/share/Luna/addons/<name>/` (or
+`$LUNA_HOME/addons/<name>/` if set).
+
 ```bash
 luna uninstall
 ```
