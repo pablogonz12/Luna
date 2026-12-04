@@ -810,20 +810,25 @@ def stop_lumen_sidecar(wait=10):
     return not lumen_running()
 
 
+def lumen_prerequisite_problems():
+    """Required files, independent of whether the client or sidecar is running."""
+    root = lumen_root()
+    problems = []
+    if not (root / 'lua' / 'boot.lua').is_file():
+        problems.append('Lumen lua/boot.lua not found under %s (is the LuaTools-Moon stack installed?)' % root)
+    if not (root / 'luatools' / 'backend' / 'main.lua').is_file():
+        problems.append('LuaTools-Moon backend not found under %s' % root)
+    return problems
+
+
 def refuse_reasons(for_install, stop_sidecar=False):
     """Environment problems that must stop an install or uninstall.
 
     With stop_sidecar a lingering Lumen sidecar is stopped (Steam is closed),
     instead of being reported.
     """
-    reasons = []
-    root = lumen_root()
     host = serving_host()
-    if host == 'lumen':
-        if not (root / 'lua' / 'boot.lua').is_file():
-            reasons.append('Lumen lua/boot.lua not found under %s (is the LuaTools-Moon stack installed?)' % root)
-        if not (root / 'luatools' / 'backend' / 'main.lua').is_file():
-            reasons.append('LuaTools-Moon backend not found under %s' % root)
+    reasons = lumen_prerequisite_problems() if host == 'lumen' else []
     if steam_running():
         reasons.append('Steam is running. Quit Steam (Steam → Exit) and run the command again; '
                        'the %s host is not changed while Steam is up.' % host_label(host))
@@ -1062,8 +1067,8 @@ class Apply:
 
 # --------------------------------------------------------------------------- commands
 
-def cmd_preflight(options):
-    host = active_host()
+def _print_environment(host, *, heal):
+    """Report the selected host and Steam setup; doctor never requests a heal."""
     print('SLS Luna %s' % (load_manifest().get('generated', '?')[:10]))
     print('host       : %s' % host_label(host))
     print('host home  : %s' % (luna_home() if host == 'luna' else lumen_root()))
@@ -1119,7 +1124,7 @@ def cmd_preflight(options):
                  if peer.get('steamRunning') else 'closed',
                  peer.get('luna', '?'),
                  '' if peer.get('steamRunning') else ''))
-    if not getattr(options, 'no_heal', False):
+    if heal:
         # Third-party installers (LuaTools, Auto-fix) delete steam.cfg: put the block back.
         try:
             print_heal(heal_steam_lock(), 'heal       ')
@@ -1137,6 +1142,10 @@ def cmd_preflight(options):
               % (state['build'] or '?',
                  (', pinned %s' % state['pinned']) if state['pinned'] else ', not pinned',
                  'blocked' if state['updatesBlocked'] else 'allowed'))
+
+
+def cmd_preflight(options):
+    _print_environment(active_host(), heal=not getattr(options, 'no_heal', False))
     reasons = refuse_reasons(for_install=True)
     if reasons:
         print('\nREFUSALS (install/uninstall would stop):')
@@ -8223,7 +8232,7 @@ def cmd_selftest(options):
 
 
 def cmd_doctor(options):
-    """Print-only health check: preflight, update-block heal check, launch options, pacman.
+    """Print-only health check for the installed host, Steam, launch options and pacman.
 
     `--report` writes one redacted, shareable text file instead (and prints its path).
     """
@@ -8240,8 +8249,25 @@ def cmd_doctor(options):
             return EXIT_CORRUPT
         print('wrote %s' % path)
         return EXIT_OK
-    print('host       : %s' % host_label())
-    code = cmd_preflight(argparse.Namespace(only=[], no_heal=True))
+    host = active_host()
+    _print_environment(host, heal=False)
+    # Steam and the selected host normally run together. Install/uninstall
+    # refusals (including advice to stop the sidecar) do not diagnose health.
+    if host == 'lumen':
+        host_problems = lumen_prerequisite_problems()
+    else:
+        host_problems = []
+        binary = host_binary()
+        if not binary.is_file():
+            host_problems.append('standalone host missing: %s' % binary)
+        elif not os.access(binary, os.X_OK):
+            host_problems.append('standalone host not executable: %s' % binary)
+        boot = luna_home() / 'lua/luna/boot.lua'
+        if not boot.is_file():
+            host_problems.append('standalone host runtime missing: %s' % boot)
+    for problem in host_problems:
+        print('FAIL: %s' % problem)
+    code = EXIT_CORRUPT if host_problems else EXIT_OK
     print('\n== update block (heal check, nothing is changed) ==')
     result = heal_steam_lock(apply=False)
     if not result['pinned']:
